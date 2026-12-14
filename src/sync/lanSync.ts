@@ -71,7 +71,7 @@ import {
   type SyncRequirement,
 } from './lanProtocol';
 import { initialTeamPhase, isTeamPhase, looksLikeExplicitGoAhead, looksLikePlanApproval, looksLikePlanRejection, teamPhaseLabel, type TeamPhase } from './planGate';
-import { TEAM_DISCIPLINE_PROMPT, RECENT_POST_WINDOW, checkTeamPost, staleNudgeBody, staleWatchVerdict } from './processDiscipline';
+import { TEAM_DISCIPLINE_PROMPT, RECENT_POST_WINDOW, checkTeamPost, looksLikePlanPost, staleNudgeBody, staleWatchVerdict } from './processDiscipline';
 import { normalizeRepoUrl } from './projectRef';
 import { projectGate } from './projectGate';
 import {
@@ -3375,42 +3375,152 @@ export class LanSyncService implements Disposable {
     return { requirementId: last.id, phase: this.phaseOf(last.id) };
   }
 
+  /** 这条需求在群里有没有出现过「请甲方对方案做决定」的发言。 */
+  private planPostedFor(requirementId: string): boolean {
+    if (!requirementId) return false;
+    return this.group.some((message) => message.requirementId === requirementId
+      && message.author === 'agent'
+      && (looksLikePlanPost(message.body)
+        // 带可点选项的追问本身就是在请甲方做决定；正文没写「方案」也算。
+        || (Boolean(message.options?.length) && /方案|确认|开工|放行|执行|动手/.test(message.body))));
+  }
+
+  /** 一条需求在群里最后一次露面的时间（没有群消息就用创建时间）。 */
+  private lastSeenAt(requirementId: string): number {
+    let latest = this.requirementById(requirementId)?.createdAt ?? 0;
+    for (const message of this.group) {
+      if (message.requirementId !== requirementId) continue;
+      latest = Math.max(latest, message.receivedAt ?? message.at);
+    }
+    return latest;
+  }
+
+  /** 「乙方问了、甲方还没回答」的那条追问（点选项时要按它定位需求号）。 */
+  private openQuestionMessage(): SyncGroupMessage | undefined {
+    const requirementId = this.openQuestionRequirement();
+    if (!requirementId) return undefined;
+    return [...this.group].reverse()
+      .find((message) => message.requirementId === requirementId && message.phase === 'question');
+  }
+
+  /**
+   * 用群记录把阶段**补到该有的位置**（只升级、不降级）。
+   *
+   * 为什么需要它：阶段推进依赖每一轮「正常收尾」。一轮被新消息顶掉、被停止、或
+   * 确认消息早于阶段推进到达时，阶段会落在「谈」——群里明明已经有双方同意的方案，
+   * 甲方也说过「确认，开始做」，闸门却还判「方案未定」。2026-12-13 用户报的
+   * 「卡了 20 多轮」就是这个状态。
+   *
+   * 判据全部来自不可变的群记录：
+   *  - 方案之后甲方最近一次表态是**确认** → `implement`；
+   *  - 是否决 → `negotiate`；
+   *  - 没有表态但有方案 → `awaiting-approval`（仍然不许动手，只差甲方点头）。
+   *
+   * 只在工具调用 / 开跑 / 收尾这几个明确时刻调用；不动 `phaseOf()` 这种纯查询。
+   */
+  reconcilePhase(requirementId: string): TeamPhase {
+    const current = this.phaseOf(requirementId);
+    if (!requirementId || current === 'implement') return current;
+    const own = this.group.filter((message) => message.requirementId === requirementId);
+    if (!own.length) return current;
+    let plansAfterDecision = 0;
+    let plansBeforeDecision = 0;
+    let decision: 'approve' | 'reject' | undefined;
+    /*
+     * 从后往前找**最近一次甲方表态**，只认「表态之前」已经存在的方案。
+     * 中间 agent 又复述一遍方案不算撤回：2026-12-13 的群里，甲方 14:34 说
+     * 「确认，开始做」，agent 之后又把同一份方案复述了两遍；如果要求
+     * 「确认必须在最后一条方案之后」，就会永远解不开。
+     */
+    for (let index = own.length - 1; index >= 0; index -= 1) {
+      const message = own[index]!;
+      if (message.author === 'agent' && looksLikePlanPost(message.body)) {
+        if (decision) plansBeforeDecision += 1;
+        else plansAfterDecision += 1;
+      }
+      if (message.author !== 'user' || decision) continue;
+      if (looksLikePlanRejection(message.body)) decision = 'reject';
+      else if (looksLikePlanApproval(message.body)) decision = 'approve';
+    }
+    if (decision === 'reject') {
+      if (current !== 'negotiate') this.setPhase(requirementId, 'negotiate');
+      return 'negotiate';
+    }
+    if (decision === 'approve' && plansBeforeDecision > 0) {
+      this.setPhase(requirementId, 'implement');
+      return 'implement';
+    }
+    if (plansBeforeDecision + plansAfterDecision > 0 && current === 'negotiate') {
+      this.setPhase(requirementId, 'awaiting-approval');
+      return 'awaiting-approval';
+    }
+    return current;
+  }
+
   /**
    * 甲方在群里说的话，是不是在**确认方案**（或要求改方案）。
    *
    * 确认 → 那条需求进入 `implement`（放开写工具）；要求改 → 退回 `negotiate`（只读重谈）。
    * 都不是 → 返回 undefined，交给原来的「新需求 / 回答追问」判断。
+   *
+   * `preferredRequirementId`：界面点的是**哪条气泡上的选项**。没有它时按下面的顺序
+   * 定位，绝不能只拿 Map 里最后写入的一条 —— 2026-12-13 的真实事故就是：甲方点了
+   * 当前讨论的方案卡，解锁的却是几条之前留下的旧需求，当前那条仍然判「方案未定」。
    */
-  applyPlanDecision(text: string): { requirementId: string; phase: TeamPhase } | undefined {
-    const awaiting = [...this.phases.entries()]
-      .filter(([, phase]) => phase === 'awaiting-approval')
-      .map(([requirementId]) => requirementId);
-    /*
-     * 没有「等确认」的记录时，允许用**群里的方案**兜底。
-     *
-     * 为什么要这道兜底：阶段推进依赖上一轮正常收尾；那一轮被新消息顶掉 / 被停止时，
-     * 阶段会停在「谈」——甲方明明已经看到方案、回了「确认」，却什么都没发生，
-     * 看起来就是「确认没用」。判据必须具体：群里真的有一条写着「方案待甲方确认」的发言。
-     */
+  applyPlanDecision(text: string, preferredRequirementId = ''): { requirementId: string; phase: TeamPhase } | undefined {
+    const value = (text ?? '').trim();
+    if (!value) return undefined;
+
+    const question = this.openQuestionMessage();
+    const fromQuestion = question
+      && this.phaseOf(question.requirementId) !== 'implement'
+      ? question.requirementId
+      : undefined;
+    const preferred = preferredRequirementId
+      && this.requirementById(preferredRequirementId)
+      && this.phaseOf(preferredRequirementId) !== 'implement'
+      ? preferredRequirementId
+      : undefined;
     const latest = this.requirements[this.requirements.length - 1];
-    const planPosted = latest
-      ? this.group.some((message) => message.requirementId === latest.id
-        && message.author === 'agent'
-        && /待甲方确认|请甲方确认|等你确认|请确认方案/.test(message.body))
-      : false;
-    const target = awaiting[awaiting.length - 1]
-      ?? (latest && this.phaseOf(latest.id) !== 'implement'
-        && (planPosted || looksLikeExplicitGoAhead(text))
+    const latestReady = latest
+      && this.phaseOf(latest.id) !== 'implement'
+      && (this.planPostedFor(latest.id) || looksLikeExplicitGoAhead(value))
+      ? latest.id
+      : undefined;
+    const newestAwaiting = [...this.phases.entries()]
+      .filter(([, phase]) => phase === 'awaiting-approval')
+      .map(([requirementId]) => ({ requirementId, at: this.lastSeenAt(requirementId) }))
+      .sort((left, right) => right.at - left.at)[0]?.requirementId;
+    /*
+     * 顺序：界面明确点的需求 → 正在等回答的那条追问 → 当前（最新）需求 → 最近进入
+     * 「等确认」的需求。前三项都必须先满足「群里确实有方案 / 这是一条追问」，否则
+     * 一句「确认」会被当成对新需求的开工令。
+     */
+    const target = preferred
+      ?? fromQuestion
+      ?? latestReady
+      ?? newestAwaiting
+      ?? (latest && this.phaseOf(latest.id) !== 'implement' && looksLikeExplicitGoAhead(value)
         ? latest.id
         : undefined);
     /* 既没有待确认的方案、群里也没有方案：这句话跟阶段无关，别抢着解释。 */
     if (!target) return undefined;
     const requirementId = target;
-    if (looksLikePlanApproval(text)) {
+    /*
+     * 点了选项也算表态：选项是界面替甲方写好的那句回答，文本常常不是「确认」两个字
+     * （例如「A 服务端更新（先只读核对，再上传+迁移+重启）」）。只要这条追问确实在
+     * 请甲方定方案，且选中的不是否决项，就按确认处理。
+     */
+    const chosen = question?.requirementId === requirementId
+      ? question?.options?.find((option) => option.trim() === value)
+      : undefined;
+    const approved = looksLikePlanApproval(value)
+      || (Boolean(chosen) && !looksLikePlanRejection(value) && this.planPostedFor(requirementId));
+    if (approved) {
       this.setPhase(requirementId, 'implement');
       return { requirementId, phase: 'implement' };
     }
-    if (looksLikePlanRejection(text)) {
+    if (looksLikePlanRejection(value)) {
       this.setPhase(requirementId, 'negotiate');
       return { requirementId, phase: 'negotiate' };
     }

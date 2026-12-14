@@ -1,4 +1,4 @@
-import { basename, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 /**
  * `cd <目录>` 失败时，判断「是不是已经在那个目录里了」。
@@ -137,3 +137,78 @@ export function commandEnvironmentHint(command: string, output: string, platform
   }
   return undefined;
 }
+
+/**
+ * cmd 找不到「当前目录里的脚本」——把它改写成 `.\name`。
+ *
+ * 实测（用户实况 2026-12-12，审计日志原文）：
+ *
+ *   14:09:5x  write_file  → 创建 www.bio-zhiyan.com/tmp/dongle/fix-reader.cmd   ✔
+ *   14:09:5x  run_command → `cmd /c fix-reader.cmd 2>&1`  → 退出码 1：「不是内部或外部命令」
+ *   14:09:5x  run_command → `cmd /c ".\fix-reader.cmd" 2>&1` → 退出码 0（同一个 cwd）
+ *
+ * 文件确实在 cwd 里、cwd 也确实对，差别只有一个 `.\`。原因是 VS Code 给扩展宿主设了
+ * `NoDefaultCurrentDirectoryInExePath`（避免从当前目录误执行同名程序），于是 cmd.exe
+ * **不再搜索当前目录**：裸名字必然找不到，写成 `.\name` 才行。
+ *
+ * 模型连撞两轮才想明白。宿主比它清楚这件事，直接把命令改对再跑一次，
+ * 并在结果里说明为什么这么改了。
+ *
+ * 只改**命令位置**上的裸名字（行首 / `&&` / `||` / `&` / `|` / `cmd /c` / `call` 之后），
+ * 且必须确认 cwd 里真有这个文件（`.cmd` / `.bat` / `.exe` / `.com`），不猜。
+ */
+export function absoluteScriptCommand(
+  command: string,
+  cwd: string,
+  exists: (path: string) => boolean,
+  platform: string = process.platform,
+): { command: string; replaced: string } | undefined {
+  if (platform !== 'win32') return undefined;
+  const source = String(command ?? '');
+  if (!source.trim()) return undefined;
+  let replaced = '';
+  /**
+   * 把一段命令（`&&` / `||` / `|` / `;` 之间的一段）的**命令位置**改成 `.\name`。
+   *
+   * 只认「这一段开头、可选地再往里看一层 `cmd /c` / `call`」的那个名字：
+   * 带路径分隔符（`.\x`、`C:\x`、`/x`）的一律不动，免得把已经正确的命令改坏。
+   */
+  const fixSegment = (segment: string): string => {
+    const leading = segment.match(/^\s*/)?.[0] ?? '';
+    const body = segment.slice(leading.length);
+    const nested = body.match(/^(cmd(?:\.exe)?\s+\/[a-z]\s+|call\s+)/i);
+    const prefix = nested ? nested[1]! : '';
+    const rest = nested ? body.slice(prefix.length) : body;
+    const head = rest.match(/^([^\s&|;]+)/)?.[1] ?? '';
+    if (!head) return segment;
+    if (/[\\/:]/.test(head)) return segment;
+    if (SHELL_KEYWORDS.has(head.toLowerCase())) return segment;
+    const candidates = /\.[a-z0-9]+$/i.test(head)
+      ? [head]
+      : [`${head}.cmd`, `${head}.bat`, `${head}.exe`, `${head}.com`];
+    const hit = candidates.find((name) => {
+      try {
+        return exists(join(cwd, name));
+      } catch {
+        return false;
+      }
+    });
+    if (!hit) return segment;
+    replaced = hit;
+    return `${leading}${prefix}.\\${rest}`;
+  };
+  // 只按 `&&` / `||` / `|` / `;` 切：单字符 `&` 会切坏 `2>&1` 这类重定向。
+  const next = source
+    .split(/(&&|\|\||\||;)/)
+    .map((piece, index) => (index % 2 === 1 ? piece : fixSegment(piece)))
+    .join('');
+  if (!replaced) return undefined;
+  return { command: next, replaced };
+}
+
+/** 这些是 shell 自己的关键字 / 内建命令，永远不该被补成 `.\x`。 */
+const SHELL_KEYWORDS = new Set([
+  'cmd', 'call', 'start', 'echo', 'cd', 'chdir', 'set', 'setlocal', 'if', 'for', 'goto', 'exit',
+  'type', 'dir', 'copy', 'move', 'del', 'ren', 'mkdir', 'md', 'rd', 'rmdir', 'cls', 'pause',
+  'powershell', 'pwsh', 'rem', 'title', 'pushd', 'popd', 'where', 'find', 'findstr',
+]);

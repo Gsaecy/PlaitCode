@@ -11,7 +11,10 @@ interface CodeBlockMeta {
   normalizeLocation: (value: string) => string;
   parseFenceInfo: (value: string) => { language: string; location: string; tool: string };
   matchFenceStart: (value: string) => string | null;
-  collectFenceBlock: (lines: string[], start: number) => { info: string; code: string; nextIndex: number } | null;
+  collectFenceBlock: (lines: string[], start: number, options?: { allowUnterminated?: boolean }) => { info: string; code: string; nextIndex: number } | null;
+  collectFenceTail: (lines: string[], start: number, info: string, options?: { allowUnterminated?: boolean }) => { info: string; code: string; nextIndex: number } | null;
+  isFenceCloser: (value: string) => boolean;
+  fenceInListItem: (value: string) => string | null;
   dedentCode: (value: string) => string;
 }
 
@@ -143,6 +146,48 @@ test('collectFenceBlock：结束围栏允许尾随空格，且不是围栏时返
   assert.equal(block.code, 'ls');
   assert.equal(block.nextIndex, 3);
   assert.equal(meta.collectFenceBlock(['普通一行'], 0), null);
+});
+
+test('围栏写在列表标记后面：识别成代码块，而不是把结束围栏当开头', () => {
+  /*
+   * 用户 2026-12-12 贴图：模型写成 `- ```powershell loc=local tool=powershell`，
+   * 那一行被当成普通列表项文字（反引号原样显示），而后面的**结束围栏**被当成了开头，
+   * 于是「预期 / 第 2 步」整段被吞进一个 code 块里。
+   */
+  assert.equal(
+    meta.fenceInListItem('  - ```powershell loc=local tool=powershell'),
+    'powershell loc=local tool=powershell',
+  );
+  assert.equal(meta.fenceInListItem('1. ```bash'), 'bash');
+  // 正文里提到反引号不算（围栏必须紧跟在列表标记后面）
+  assert.equal(meta.fenceInListItem('- 先跑 ```bash'), null);
+  assert.equal(meta.fenceInListItem('```bash'), null);
+  assert.equal(meta.fenceInListItem('普通一行'), null);
+});
+
+test('collectFenceTail：从列表项那一行往后收代码体，并吃掉结束围栏', () => {
+  const lines = [
+    '  - ```powershell loc=local tool=powershell',
+    '    Start-Process powershell -Verb RunAs',
+    '    ```',
+    '  - **预期**：弹 UAC',
+  ];
+  const info = meta.fenceInListItem(lines[0]!);
+  const block = meta.collectFenceTail(lines, 0, info!);
+  assert.ok(block);
+  assert.equal(block.info, 'powershell loc=local tool=powershell');
+  assert.equal(block.code, '    Start-Process powershell -Verb RunAs');
+  assert.equal(block.nextIndex, 3, '结束围栏要被吃掉，下一行（预期）交回外层');
+});
+
+test('空 info 且没有结束围栏：不再当成代码块吞掉后面全部内容', () => {
+  const orphan = ['    ```', '- **预期**：弹 UAC', '2. 第二步'];
+  // 流式输出仍按代码块渲染（避免闪动）
+  assert.ok(meta.collectFenceBlock(orphan, 0, { allowUnterminated: true }));
+  // 已经写完的正文：孤立反引号当正文，绝不吞掉后面整段
+  assert.equal(meta.collectFenceBlock(orphan, 0, { allowUnterminated: false }), null);
+  // 带语言的未闭合围栏仍按代码块（那是真的没写完）
+  assert.ok(meta.collectFenceBlock(['```bash', 'npm test'], 0, { allowUnterminated: false }));
 });
 
 test('dedentCode：只删公共缩进，代码自身的层级保留', () => {

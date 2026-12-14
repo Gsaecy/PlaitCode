@@ -15,7 +15,7 @@ import { isDeepSeekHost, stripReasoningHistory } from './reasoningHistory';
 import { sanitizeJsonStrings } from '../core/textSafety';
 import { registerKnownSecret } from '../agent/auditLog';
 import { fetchWithNetworkRetry, type RetryEvent } from './netDiagnostics';
-import { fetchViaProxy, type ResponseLike } from './proxyFetch';
+import { fetchViaProxy, resolveProxyAddress, type ResponseLike } from './proxyFetch';
 
 export interface VisionFallbackEvent {
   model: string;
@@ -183,7 +183,7 @@ export class DeepSeekClient {
    * 详见 providers/proxyFetch.ts 顶部。
    */
   private transport(settings: ChatSettings): (input: string, init: RequestInit) => Promise<ResponseLike> {
-    const proxy = settings.proxy?.trim();
+    const proxy = resolveProxyAddress(settings);
     if (!proxy) {
       return ((input: string, init: RequestInit) => fetch(input, init)) as (input: string, init: RequestInit) => Promise<ResponseLike>;
     }
@@ -442,7 +442,7 @@ export class DeepSeekClient {
             this.logNetwork(`[stall] 等待 ${idleSeconds}s 没有响应，重试一次（请求体 ${requestText.length} 字符）`);
             continue;
           }
-          throw new StreamStalledError('awaiting-response', idleSeconds, requestText.length, Boolean(settings.proxy?.trim()));
+          throw new StreamStalledError('awaiting-response', idleSeconds, requestText.length, Boolean(resolveProxyAddress(settings)));
         }
         if (isAbortError(error) && options.signal?.aborted) {
           throw new RequestCancelledError();

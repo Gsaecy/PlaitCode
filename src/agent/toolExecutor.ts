@@ -16,9 +16,9 @@ import {
   ToolExecutionResult,
 } from '../core/types';
 import { AuditLog, redact } from './auditLog';
-import { commandPathViolation, maskPatternFlagArguments, missingPathsInCommandOutput } from './commandPaths';
+import { commandPathViolation, maskPatternFlagArguments, missingPathsInCommandOutput, remoteCommandRanges } from './commandPaths';
 import { safeSlice } from '../core/textSafety';
-import { isPathWithin, normalizeWorkspaceGlob, resolveWorkspacePath, samePath } from './workspacePaths';
+import { isPathWithin, normalizeWorkspaceGlob, pathKey, resolveWorkspacePath, samePath } from './workspacePaths';
 import { isAutoExecPath } from '../core/permissions';
 import { deniedCommand } from '../core/policy';
 import { projectDocMode } from '../core/settings';
@@ -37,7 +37,7 @@ import { maskSecrets, scanSecrets, secretKinds } from '../core/secretScan';
 import { nearestExistingDirectory, renderMissingPathHint, sortDirectoryHints, type DirectoryEntryHint } from './pathHints';
 import { shouldAutoBackground } from './serverCommands';
 import { effectiveTimeoutSeconds, timeoutAdvice, timeoutClampNotice, timeoutClampSummary } from './commandTimeout';
-import { commandEnvironmentHint, selfNestedCdHint, stripRedundantLeadingCd } from './commandHints';
+import { absoluteScriptCommand, commandEnvironmentHint, selfNestedCdHint, stripRedundantLeadingCd } from './commandHints';
 import { diagnoseMissingOldText, findAlreadyApplied, findIndentTolerantWindow, renderMissingOldTextDiagnosis, shiftIndent } from './replaceDiagnostics';
 import { CommandRiskTier, classifyCommandTier, commandPolicyFor, isAutonomousPreset, presetAsksAboutCredentials, sensitiveFilePolicyFor } from '../core/permissions';
 import { gitWriteOperation } from './conversationScope';
@@ -905,9 +905,17 @@ export class ToolExecutor implements vscode.Disposable {
   }
 
   private async listWorkspaceRoots(): Promise<ToolExecutionResult> {
-    const folders = vscode.workspace.workspaceFolders ?? [];
-    const lines = folders.map((folder, index) => `${index + 1}. ${folder.name}\t${folder.uri.fsPath}`);
-    return success(tt('tool.workspaceRootsFound', { count: folders.length }), lines.join('\n') || tt('tool.noWorkspaceOpen'));
+    /*
+     * 用 `workspaceRoots()`（含 `hwchat.extraRoots`）：这是模型「我能去哪」的唯一来源，
+     * 少列一个额外的可访问目录，它就会一直以为那里越界、反复换写法重试。
+     */
+    const roots = workspaceRoots();
+    const extraPaths = new Set((readSettings().extraRoots ?? []).map((item) => pathKey(item)));
+    const lines = roots.map((root, index) => {
+      const extra = extraPaths.has(pathKey(root.fsPath));
+      return `${index + 1}. ${root.name}\t${root.fsPath}${extra ? `\t${tt('tool.workspaceRootExtraTag')}` : ''}`;
+    });
+    return success(tt('tool.workspaceRootsFound', { count: roots.length }), lines.join('\n') || tt('tool.noWorkspaceOpen'));
   }
 
   private async listDirectory(args: Record<string, unknown>, settings: ChatSettings, scope?: ToolExecutionScope): Promise<ToolExecutionResult> {
@@ -1548,31 +1556,56 @@ export class ToolExecutor implements vscode.Disposable {
     }
 
     let result: SpawnResult;
-    try {
-      result = await this.commands.run(scope?.signal, async () => {
-        // 命令本身也按「暂时性资源错误」重试：EAGAIN 是 fork 失败，
-        // 命令根本没起来，退避后重来是安全的；一旦有输出就不再重试。
-        const attempt = await withTransientRetry(
-          () => spawnCommand(effectiveCommand, resolvedCwd.fsPath, timeout, settings.maxToolOutputBytes, scope?.onCommandProgress, {
-            signal: scope?.signal,
-            onSpawn: (child) => this.trackChild(child, scope?.signal),
-          }),
-          {
-            signal: scope?.signal,
-            onRetry: (info) => {
-              if (metrics) metrics.errorCode = info.code;
-              // 资源真的不够了：让调度器也收一收，别让排队中的命令立刻补位继续抢进程。
-              this.commands.markResourcePressure(COMMAND_PRESSURE_COOLDOWN_MS);
-            },
+    /** 同一条命令的执行入口（重试「当前目录脚本」时复用，避免两条路径分叉）。 */
+    const runOnce = (command: string): Promise<SpawnResult> => this.commands.run(scope?.signal, async () => {
+      // 命令本身也按「暂时性资源错误」重试：EAGAIN 是 fork 失败，
+      // 命令根本没起来，退避后重来是安全的；一旦有输出就不再重试。
+      const attempt = await withTransientRetry(
+        () => spawnCommand(command, resolvedCwd.fsPath, timeout, settings.maxToolOutputBytes, scope?.onCommandProgress, {
+          signal: scope?.signal,
+          onSpawn: (child) => this.trackChild(child, scope?.signal),
+        }),
+        {
+          signal: scope?.signal,
+          onRetry: (info) => {
+            if (metrics) metrics.errorCode = info.code;
+            // 资源真的不够了：让调度器也收一收，别让排队中的命令立刻补位继续抢进程。
+            this.commands.markResourcePressure(COMMAND_PRESSURE_COOLDOWN_MS);
           },
-        );
-        return attempt.value;
-      });
+        },
+      );
+      return attempt.value;
+    });
+    try {
+      result = await runOnce(effectiveCommand);
     } catch (error) {
       if (error instanceof CommandQueueFullError) {
         throw new Error(tt('tool.commandQueueFull', { count: error.capacity }));
       }
       throw error;
+    }
+    /*
+     * cmd 找不到「当前目录里的脚本」：补上 `.\` 重跑一次。
+     *
+     * 实测（用户实况 2026-12-12，审计日志）：`write_file` 创建了
+     * `tmp/dongle/fix-reader.cmd`，紧接着 `cmd /c fix-reader.cmd` 报「不是内部或外部命令」，
+     * 而 `cmd /c ".\fix-reader.cmd"` 在**同一个 cwd** 下成功。原因是 VS Code 给扩展宿主设了
+     * `NoDefaultCurrentDirectoryInExePath`，cmd.exe 不再搜索当前目录。
+     * 模型连撞两轮才想明白，这里由宿主直接改对并说明，见 `absoluteScriptCommand`。
+     */
+    let scriptFixed: string | undefined;
+    if (result.code !== 0 && !result.timedOut && !result.cancelled) {
+      const failedText = [result.stdout, result.stderr].filter(Boolean).join('\n');
+      if (/不是内部或外部命令|is not recognized as an internal or external command/i.test(failedText)) {
+        const fixed = absoluteScriptCommand(effectiveCommand, resolvedCwd.fsPath, existsSync);
+        if (fixed) {
+          const retried = await runOnce(fixed.command).catch(() => undefined);
+          if (retried && retried.code === 0) {
+            result = retried;
+            scriptFixed = fixed.replaced;
+          }
+        }
+      }
     }
     if (metrics) metrics.errorCode = undefined;
     if (result.cancelled) {
@@ -1658,13 +1691,14 @@ export class ToolExecutor implements vscode.Disposable {
      * 让模型用 `| Select-Object -Last 200`、`| Select-String` 之类收窄，而不是重跑。
      */
     const commandOutputLimit = Math.min(settings.maxToolOutputBytes, COMMAND_OUTPUT_WINDOW_BYTES);
+    const scriptFixedNote = scriptFixed ? tt('tool.runCommand.cwdScriptFixed', { name: scriptFixed }) : undefined;
     return {
       status: failed ? 'error' : 'success',
       // 失败但一个字都没输出：这才是「环境可能坏了」的证据（见 `noOutput` 的说明）。
       ...(failed && !output ? { noOutput: true } : {}),
       summary: `${commandSummary(effectiveCommand, result, timeout, Date.now() - commandStartedAt)}${clampSummary}`,
       content: truncate(
-        redact([strippedNote, clampNotice, output || tt('tool.noOutput'), toleratedNote, noMatchNote, nestedCdHint, missingPath, environmentHint, advice].filter(Boolean).join('\n\n')),
+        redact([strippedNote, scriptFixedNote, clampNotice, output || tt('tool.noOutput'), toleratedNote, noMatchNote, nestedCdHint, missingPath, environmentHint, advice].filter(Boolean).join('\n\n')),
         commandOutputLimit,
       ),
       approval: 'approved',
@@ -1927,8 +1961,23 @@ export class ToolExecutor implements vscode.Disposable {
   }
 
   private async resolvePath(input: string, scope?: ToolExecutionScope): Promise<ResolvedPath> {
-    const folders = vscode.workspace.workspaceFolders ?? [];
-    const roots = folders.map((folder) => ({ folder, name: folder.name, fsPath: folder.uri.fsPath }));
+    /*
+     * 根目录列表走 `workspaceRoots()`：它已经把 `hwchat.extraRoots` 并进来了。
+     *
+     * 以前这里自己从 `vscode.workspace.workspaceFolders` 再取一遍，于是额外目录
+     * 只对「命令」生效、对「读文件 / 列目录」不生效 —— 同一个路径两种结论。
+     * 额外目录不是真正的 WorkspaceFolder，这里给它一个等价的轻量对象
+     * （`index: -1`，`asRelativePath` 之类的调用不会用到它）。
+     */
+    const roots = workspaceRoots().map((root) => ({
+      folder: {
+        uri: vscode.Uri.file(root.fsPath),
+        name: root.name,
+        index: -1,
+      } as vscode.WorkspaceFolder,
+      name: root.name,
+      fsPath: root.fsPath,
+    }));
     const resolved = resolveWorkspacePath(
       input,
       roots,
@@ -2523,8 +2572,7 @@ export function pathRewriteSuggestion(
   roots: readonly string[],
   cwd?: string,
   platform: NodeJS.Platform = process.platform,
-): string {
-  /*
+): string {  /*
    * 临时目录必须落在**命令实际所在的那个工作区根**里。
    *
    * 真实故障（2026-11-08 用户贴回）：命令 `cd …/Safevault_macOS && … > /tmp/mac.txt`
@@ -2563,9 +2611,21 @@ export function pathRewriteSuggestion(
   let rewritten = '';
   let lastIndex = 0;
   let replaced = 0;
+  /*
+   * 远端命令里的路径不能改：`ssh host "ls -la ~"` 的 `~` 是**远端**家目录，
+   * 把它改成本机工作区的 `tmp` 只会得到一条更错的命令（用户 2026-12-12 贴回的
+   * 建议就把 `~` 与 `/var/www` 全换成了 `D:\…\tmp`）。这里直接跳过这些区间。
+   */
+  const remoteRanges = remoteCommandRanges(command);
+  const insideRemote = (position: number): boolean => remoteRanges.some((range) => position >= range.start && position < range.end);
   for (const match of command.matchAll(pattern)) {
     const [whole, prefix, path] = match;
     const index = match.index ?? 0;
+    if (insideRemote(index)) {
+      rewritten += command.slice(lastIndex, index + whole.length);
+      lastIndex = index + whole.length;
+      continue;
+    }
     rewritten += command.slice(lastIndex, index);
     const tail = (path ?? '').replace(/^(?:\/tmp|\/var\/tmp|\$TMPDIR|~)/, '');
     // Windows 上尾巴统一成 `\`：`…\tmp/x.log` 这种混用虽然能跑，但让人以为是两条路径。
@@ -2672,10 +2732,29 @@ function workspaceRelativePath(uri: vscode.Uri): string {
 
 /** 当前工作区根目录的轻量视图，供路径解析与 glob 前缀消解共用。 */
 function workspaceRoots(): Array<{ name: string; fsPath: string }> {
-  return (vscode.workspace.workspaceFolders ?? []).map((folder) => ({
+  const roots = (vscode.workspace.workspaceFolders ?? []).map((folder) => ({
     name: folder.name,
     fsPath: folder.uri.fsPath,
   }));
+  /*
+   * 额外的可访问目录（`hwchat.extraRoots`）在这里并入。
+   *
+   * 只改这一处，路径解析、命令 cwd、命令里的绝对路径前缀、错误提示里的
+   * 「可用的工作区根」就全都一致了 —— 以前这些各自持有一份根目录列表，
+   * 分开改必然出现「这个工具能读、那个工具说越界」。
+   *
+   * 只并入**真实存在**的目录：拼错的路径不生效（也不会在提示里误导模型）。
+   */
+  for (const extra of readSettings().extraRoots ?? []) {
+    if (roots.some((root) => samePath(root.fsPath, extra))) continue;
+    try {
+      if (!existsSync(extra)) continue;
+    } catch {
+      continue;
+    }
+    roots.push({ name: basename(extra) || extra, fsPath: extra });
+  }
+  return roots;
 }
 
 function directoryRank(type: vscode.FileType): number {

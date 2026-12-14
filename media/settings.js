@@ -20,7 +20,7 @@
   }
 
   const fieldIds = [
-    'apiKey', 'profileName', 'profileModels', 'profileImageModel', 'baseUrl', 'model', 'requestHeaders', 'requestTimeoutSeconds', 'proxy', 'proxyBypassHosts', 'embeddingProfileId', 'embeddingModel', 'embeddingBaseUrl', 'embeddingApiKey',
+    'apiKey', 'profileName', 'profileModels', 'profileImageModel', 'baseUrl', 'model', 'requestHeaders', 'requestTimeoutSeconds', 'extraRoots', 'proxyEnabled', 'proxy', 'proxyBypassHosts', 'embeddingProfileId', 'embeddingModel', 'embeddingBaseUrl', 'embeddingApiKey',
     'temperature', 'maxTokens', 'maxMessagesInContext', 'sendOnEnter',
     'systemPrompt', 'historyRetentionDays', 'taskCacheRetentionHours',
     'cacheBudgetMB', 'cleanupIntervalMinutes', 'defaultMode',
@@ -154,6 +154,8 @@
       requestHeaders,
       requestTimeoutSeconds: numberValue(fields.requestTimeoutSeconds, 120),
       proxy: fields.proxy.value.trim(),
+      proxyEnabled: fields.proxyEnabled.checked,
+      extraRoots: fields.extraRoots.value.split(/[\n,;]/).map((item) => item.trim()).filter(Boolean),
       proxyBypassHosts: fields.proxyBypassHosts.value.split(/[,\n;]/).map((item) => item.trim()).filter(Boolean),
       embeddingProfileId: fields.embeddingProfileId.value,
       embeddingModel: fields.embeddingModel.value.trim(),
@@ -263,8 +265,11 @@
     fields.apiKey.value = '';
     fields.apiKey.placeholder = apiKeyConfigured ? t('settings.apiKey.savedPlaceholder') : 'sk-…';
     fields.requestTimeoutSeconds.value = settings.requestTimeoutSeconds;
+    fields.proxyEnabled.checked = Boolean(settings.proxyEnabled);
+    fields.extraRoots.value = (settings.extraRoots || []).join('\n');
     fields.proxy.value = settings.proxy || '';
     fields.proxyBypassHosts.value = (settings.proxyBypassHosts || []).join(', ');
+    syncProxyEnabled();
     // 语义检索：配置档下拉 = 「关闭」+ 已有配置档（用它们的密钥算向量）。
     const embeddingOptions = [{ id: '', name: t('settings.embeddingOff') }, ...profiles.map((profile) => ({ id: profile.id, name: profile.name }))];
     elements.embeddingProfileId.replaceChildren(...embeddingOptions.map((item) => {
@@ -377,6 +382,22 @@
     field.addEventListener('input', markDirty);
     field.addEventListener('change', markDirty);
   }
+  /**
+   * 关闭代理时把地址栏禁用（但**不清空**）。
+   *
+   * 用户 2026-12-12：「hwchat 的代理没法关闭」。以前只能删地址，删完想再开就得重新抄。
+   * 现在开关一关就禁用输入，地址留着，随时可以开回来。
+   */
+  function syncProxyEnabled() {
+    const on = fields.proxyEnabled.checked;
+    fields.proxy.disabled = !on;
+    fields.proxyBypassHosts.disabled = !on;
+    fields.proxy.closest('.setting-row')?.classList.toggle('is-disabled', !on);
+  }
+  fields.proxyEnabled.addEventListener('change', () => {
+    syncProxyEnabled();
+    markDirty();
+  });
   fields.temperature.addEventListener('input', () => {
     elements.temperatureValue.textContent = Number(fields.temperature.value).toFixed(1);
   });

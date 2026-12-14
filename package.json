@@ -2,7 +2,7 @@
   "name": "hwchat",
   "displayName": "HWChat",
   "description": "A secure coding agent for VS Code with DeepSeek: approval-controlled workspace tools, plan-tracking task lists, copyable local/server commands and durable local history.",
-  "version": "0.4.38",
+  "version": "0.4.46",
   "publisher": "honor-world",
   "license": "MIT",
   "icon": "resources/logo.png",
@@ -29,6 +29,7 @@
         "hwchat.baseUrl",
         "hwchat.requestHeaders",
         "hwchat.proxy",
+        "hwchat.proxyEnabled",
         "hwchat.proxyBypassHosts",
         "hwchat.systemPrompt",
         "hwchat.allowSensitiveFiles",
@@ -465,6 +466,23 @@
           "default": "",
           "description": "%config.proxy%",
           "markdownDescription": "%config.proxy%",
+          "scope": "machine"
+        },
+        "hwchat.proxyEnabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "%config.proxyEnabled%",
+          "markdownDescription": "%config.proxyEnabled%",
+          "scope": "machine"
+        },
+        "hwchat.extraRoots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "%config.extraRoots%",
+          "markdownDescription": "%config.extraRoots%",
           "scope": "machine"
         },
         "hwchat.proxyBypassHosts": {

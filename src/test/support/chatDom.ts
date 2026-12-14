@@ -18,6 +18,62 @@ import { messageScriptTag } from '../../core/i18n';
 
 const CHAT_JS = readFileSync('media/chat.js', 'utf8');
 
+/**
+ * 真机上「在 chat.js 之前加载」的那些纯函数脚本（顺序与 `chatPanel` 注入 HTML 时一致）。
+ *
+ * 为什么测试里也要真的加载它们：chat.js 对每一个都有 `globalThis.HWChatX || 兜底` 的退路，
+ * 所以只跑 chat.js 时用到的是**兜底实现**——以前这里就踩过：兜底把每一行正文都当成代码块，
+ * 而这类问题只有用真实实现才会暴露。
+ */
+const MEDIA_MODULES = [
+  'code-block-meta.js',
+  'todo-panel-state.js',
+  'ui-icons.js',
+  'callout-meta.js',
+  'secret-scan.js',
+  'toast-timing.js',
+  'follow-up-format.js',
+  'follow-up-section.js',
+  'file-reference.js',
+  'inline-append.js',
+  'stream-repair.js',
+];
+
+let mediaModulesLoaded = false;
+
+/**
+ * 把这些脚本挂到 Node 的全局上（chat.js 里的 `globalThis` 就是它）。
+ *
+ * 只挂一次：每次用例重复执行既慢又会互相覆盖状态。
+ */
+function loadMediaModules(): void {
+  if (mediaModulesLoaded) return;
+  /*
+   * 浏览器全局的补丁。真机上它们由 Chromium 提供；这里跑在 Node 里。
+   *
+   * 以前不会碰到：`chat.js` 里的 `flattenEmojiIcons()` 在 `ui-icons.js` 没加载时
+   * 直接 return。现在真的加载了，它就会走 `document.createTreeWalker(..., NodeFilter.SHOW_TEXT)`。
+   */
+  const shared = globalThis as unknown as Record<string, unknown>;
+  if (!shared.NodeFilter) {
+    shared.NodeFilter = {
+      FILTER_ACCEPT: 1,
+      FILTER_REJECT: 2,
+      FILTER_SKIP: 3,
+      SHOW_ALL: 0xFFFFFFFF,
+      SHOW_ELEMENT: 0x1,
+      SHOW_ATTRIBUTE: 0x2,
+      SHOW_TEXT: 0x4,
+      SHOW_COMMENT: 0x80,
+    };
+  }
+  for (const name of MEDIA_MODULES) {
+    const source = readFileSync(`media/${name}`, 'utf8');
+    new Function('globalThis', source)(globalThis);
+  }
+  mediaModulesLoaded = true;
+}
+
 /** chat.js 用一个 id 列表一次性取节点（`Object.fromEntries([...])`）。 */
 export function elementIds(): string[] {
   const start = CHAT_JS.indexOf('const elements = Object.fromEntries([');
@@ -75,6 +131,22 @@ export async function mountChatDom(): Promise<MountedChatDom> {
   window.matchMedia = window.matchMedia
     ?? (() => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
   window.requestAnimationFrame = window.requestAnimationFrame ?? ((cb: () => void) => setTimeout(cb, 0));
+  /*
+   * `window.getSelection` 在 linkedom 里没有。
+   *
+   * 界面重画前会检查「用户是不是正选着消息里的文字」（有选区就不动 DOM，免得把选区
+   * 弄丢）。以前只有单次推送的用例，走不到这条路径；现在有「流式继续写」的用例，
+   * 第一次重画就会调用它 —— 补一个「没有选区」的最小实现。
+   */
+  window.getSelection = window.getSelection ?? (() => ({
+    rangeCount: 0,
+    anchorNode: null,
+    focusNode: null,
+    toString: () => '',
+    getRangeAt: () => null,
+    removeAllRanges: () => undefined,
+    addRange: () => undefined,
+  }));
   window.ResizeObserver = window.ResizeObserver ?? class { observe() {} unobserve() {} disconnect() {} };
   /*
    * chat.js 复制图片时会用 `FileReader` 把 Blob 转成 data URL（HTML 里内联图片用）。
@@ -107,6 +179,7 @@ export async function mountChatDom(): Promise<MountedChatDom> {
   }
 
   try {
+    loadMediaModules();
     const run = new Function('window', 'document', 'acquireVsCodeApi', CHAT_JS);
     run(window, document, window.acquireVsCodeApi);
   } catch (error) {

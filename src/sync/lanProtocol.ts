@@ -987,13 +987,22 @@ export function makeNote(
   from: SyncPeer,
   input: { body: string; topic?: string; replyTo?: string; to?: string },
   now = Date.now(),
-  seed = `${from.id}:${now}`,
+  seed?: string,
 ): SyncNote | undefined {
   const body = clipMultiline(input.body, MAX_NOTE_BODY_CHARS);
   if (!body) return undefined;
+  /*
+   * id 必须把正文也算进去。
+   *
+   * 以前用 `from.id:now`：同一台设备在**同一毫秒**里发两条不同的消息会得到同一个 id，
+   * 而收端按 id 幂等去重（`LanSyncService` 收到已存在的 id 直接丢弃）——
+   * 第二条就这样**静默消失**。真实的触发面不止测试：主机把一批消息转发给第三方设备时，
+   * 相同 from + 相同时间戳很常见。正文相同的重投仍然得到同一个 id，幂等不受影响。
+   */
+  const id = makeRequirementId(now, seed ?? `${from.id}:${now}:${body}`);
   return {
     kind: 'note',
-    id: makeRequirementId(now, seed),
+    id,
     from,
     topic: clip(input.topic, MAX_TOPIC_CHARS),
     body,

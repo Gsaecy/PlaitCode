@@ -26,5 +26,9 @@ docs/**
 # tmp-* 单独写一条：tmp-*/** 只挡住目录里的文件，挡不住 tmp-full.log 这种根级临时文件
 tmp-*
 tmp-*/**
+# 根目录的 tmp/（例如 tmp/_skillsrc）不是本扩展的产物，但 vsce 只按这里排除 ——
+# 0.4.39 第一次打包就把它的 457 个文件（11 MB）带了进去。
+tmp
+tmp/**
 deploy/**
 .plaitcode-*

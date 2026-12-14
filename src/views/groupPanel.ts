@@ -341,7 +341,19 @@ export class GroupPanel implements vscode.Disposable {
     private readonly service: LanSyncService,
     private readonly callbacks: {
       /** 在群里发一句话（需求或回答）—— 由面板决定走哪条路径。 */
-      send: (text: string, assignee?: { id: string; name: string }, attachmentIds?: string[]) => Promise<void>;
+      /**
+     * 群窗口发一句话。
+     *
+     * `requirementId`：点的是哪条气泡上的方案 / 选项。宿主用它把「确认」落到
+     * **正确的需求**上 —— 只按「最近一条需求」猜，会解锁别的需求，当前这条仍然判
+     * 「方案未定」（2026-12-13 用户实况）。
+     */
+    send: (
+      text: string,
+      assignee?: { id: string; name: string },
+      attachmentIds?: string[],
+      requirementId?: string,
+    ) => Promise<void>;
       /**
        * 群窗口里的附件：交给主面板按统一规则解析。
        *
@@ -430,6 +442,7 @@ export class GroupPanel implements vscode.Disposable {
         attachments?: unknown;
         id?: unknown;
         requestId?: unknown;
+        requirementId?: unknown;
       };
       if (record.type === 'ready') await this.refresh();
       /*
@@ -484,7 +497,11 @@ export class GroupPanel implements vscode.Disposable {
         const attachmentIds = Array.isArray(record.attachments)
           ? record.attachments.filter((item): item is string => typeof item === 'string' && item.length > 0).slice(0, 20)
           : [];
-        await this.callbacks.send(text, assignee, attachmentIds);
+        /* 点选项时界面会把气泡的需求号带回来：确认必须落到这一条上。 */
+        const requirementId = typeof record.requirementId === 'string' && record.requirementId
+          ? record.requirementId
+          : undefined;
+        await this.callbacks.send(text, assignee, attachmentIds, requirementId);
         await this.refresh();
       }
       /*

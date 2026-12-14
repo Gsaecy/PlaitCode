@@ -585,6 +585,7 @@ function render(state) {
           vscode.postMessage({
             type: 'send',
             text: option,
+            requirementId: info.requirementId || undefined,
             assignee: info.askerId ? { id: info.askerId, name: info.askerLabel || info.askerId } : undefined
           });
         });
@@ -705,6 +706,8 @@ function render(state) {
           vscode.postMessage({
             type: 'send',
             text: option,
+            // 点的是哪条气泡的方案，就确认哪条需求（宿主不能靠「最近一条」猜）。
+            requirementId: line.requirementId || undefined,
             assignee: line.device && line.device.id && !line.device.isLocal
               ? { id: line.device.id, name: line.device.name }
               : undefined

@@ -88,6 +88,14 @@ export const WEBVIEW_HEARTBEAT_INTERVAL_MS = 5_000;
 export const WEBVIEW_HEARTBEAT_TIMEOUT_MS = 16_000;
 /** 一次会话里最多靠心跳重建几次（真坏了也别无限重建）。 */
 export const WEBVIEW_HEARTBEAT_MAX_RECOVERIES = 3;
+/**
+ * 快速重建额度用尽后的重试间隔。
+ *
+ * 为什么不是「放弃」：实测「白屏以后一直白」的形态里，前几次重建常常刚好撞上
+ * 渲染进程正忙（大对话首次渲染、界面被系统挂起），之后就再也不试了 ——
+ * 用户只能重载窗口。放慢到 60 秒继续试，代价只是一次 `webview.html` 赋值。
+ */
+export const WEBVIEW_HEARTBEAT_SLOW_MS = 60_000;
 
 export type HeartbeatVerdict = 'ok' | 'waiting' | 'rebuild' | 'give-up';
 
@@ -115,8 +123,21 @@ export function heartbeatVerdict(input: {
   return input.rebuilds >= WEBVIEW_HEARTBEAT_MAX_RECOVERIES ? 'give-up' : 'rebuild';
 }
 
-/** 界面侧未捕获错误：只记一行日志（不进群、不进对话）。 */
-export function webviewErrorMessage(payload: { kind?: unknown; message?: unknown; detail?: unknown } | undefined): string {
+/**
+ * 心跳判定 → 该做什么。
+ *
+ * `give-up` 不是「停止」，而是「快速额度用完了」：仍然要重建，只是放慢。
+ * 旧实现把它当成停止，于是「白屏以后一直白，只能重载窗口」。
+ */
+export type HeartbeatAction = 'wait' | 'rebuild' | 'rebuild-slow';
+
+export function heartbeatAction(verdict: HeartbeatVerdict): HeartbeatAction {
+  if (verdict === 'rebuild') return 'rebuild';
+  if (verdict === 'give-up') return 'rebuild-slow';
+  return 'wait';
+}
+
+/** 界面侧未捕获错误：只记一行日志（不进群、不进对话）。 */export function webviewErrorMessage(payload: { kind?: unknown; message?: unknown; detail?: unknown } | undefined): string {
   const kind = typeof payload?.kind === 'string' ? payload.kind : 'error';
   const message = typeof payload?.message === 'string' ? payload.message.slice(0, 400) : '（没有消息）';
   const detail = typeof payload?.detail === 'string' ? payload.detail.replace(/\s+/g, ' ').slice(0, 300) : '';

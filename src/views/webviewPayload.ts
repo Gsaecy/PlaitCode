@@ -29,10 +29,17 @@ export const WEBVIEW_TOOL_INPUT_CHARS = 4_000;
 /**
  * 一次状态推送里消息部分的总字节预算。
  *
- * 取 6 MB：80 条普通消息远用不到，而 2 MB 的单条消息会被裁到只剩最新几条 ——
- * 宁可「历史要往上翻才加载」，也不要让渲染进程被一份几十 MB 的载荷打死。
+ * 取 2 MB（2026-12-12 从 6 MB 调低）：
+ *  - 6 MB 的 JSON 在 webview 里要整份 `JSON.parse` + 结构化克隆，配合 355 条消息的
+ *    对话，用户机上渲染进程的峰值内存到过 1.2 GB（`Code.exe --type=renderer` 实测）；
+ *  - 界面对消息列表本来就是虚拟滚动（只把视口附近那段放进 DOM），2 MB 文本足够
+ *    铺满很多屏；
+ *  - 更早的内容不是丢了 —— 存档仍是全文，界面按钮「往上翻」会回来
+ *    （`loadOlderButton` → `prepend`，见 media/chat.js）。
+ *
+ * 宁可让用户多点一次「加载更早」，也不要让渲染进程被一份几十 MB 的载荷打死。
  */
-export const WEBVIEW_MESSAGES_BUDGET_BYTES = 6 * 1024 * 1024;
+export const WEBVIEW_MESSAGES_BUDGET_BYTES = 2 * 1024 * 1024;
 
 /** 裁剪字符串，返回是否真的裁过。 */
 function clipText(value: string | undefined, max: number): { text: string | undefined; clipped: boolean } {

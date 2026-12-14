@@ -52,6 +52,7 @@ export interface LanSetupOptions {
       text: string,
       assignee?: { id: string; name: string },
       attachmentIds?: readonly string[],
+      requirementId?: string,
     ): Promise<void>;
     /** 群窗口里的附件：按普通对话框的规则解析并暂存（图片 → 视觉内容）。 */
     stageGroupAttachment(file: { name: string; mimeType: string; dataBase64: string }): Promise<{
@@ -655,7 +656,9 @@ export async function setupLanSync(options: LanSetupOptions): Promise<LanSetupRe
   }
 
   const groupPanel = new GroupPanel(context.extensionUri, service, {
-    send: (text, assignee, attachmentIds) => chat.sendGroupMessage(text, assignee, attachmentIds),
+    send: (text, assignee, attachmentIds, requirementId) => (
+      chat.sendGroupMessage(text, assignee, attachmentIds, requirementId)
+    ),
     /**
      * 群窗口的附件走普通对话框那一套（图片 → 视觉，文本 → 正文）。
      *

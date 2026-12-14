@@ -129,7 +129,20 @@ export interface PostCheckResult {
  * 甲方回「确认」也不认 → 写操作永远被拦。
  */
 export function looksLikePlanPost(body: string): boolean {
-  return /(?:方案|计划|步骤)\s*[:：]|待甲方确认|请甲方确认|等你确认|请确认方案/.test(String(body ?? ''));
+  /*
+   * 判定的是「这条发言在请甲方对一份方案做决定」，不是「正文里出现过方案两个字」。
+   *
+   * 2026-12-13 的真实发言里，模型很少写「方案：」这种格式，更常见的是
+   * 「方案待甲方确认」「请确认后我再开始改文件」「确认单（两台已一致）」
+   * 「需要你在群里补一句『确认，开始做』」——旧正则只认前几种，于是方案明明
+   * 已经发出来了，阶段却永远不推进。这里把真实说法都收进来。
+   */
+  const text = String(body ?? '');
+  if (/(?:方案|计划|步骤)\s*[:：]|待甲方确认|请甲方确认|等你确认|请确认方案/.test(text)) return true;
+  if (/(?:请|需要)(?:甲方|你)[^。！？\n]{0,24}(?:确认|放行)/.test(text)) return true;
+  if (/请确认后|确认单|开工令|方案已(?:锁|定)|方案(?:双方|两台)已(?:同意|一致)/.test(text)) return true;
+  if (/(?:双方|两台)[^。！？\n]{0,12}(?:已)?(?:同意|一致)[^。！？\n]{0,12}方案/.test(text)) return true;
+  return false;
 }
 
 export function checkTeamPost(input: PostCheckInput): PostCheckResult {

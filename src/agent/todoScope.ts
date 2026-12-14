@@ -106,6 +106,50 @@ function todoKey(content: string): string {
   return content.replace(/\s+/g, ' ').replace(/[、，,。．。/／·・:：;；\-—]/g, '').trim().toLocaleLowerCase();
 }
 
+/** 字符二元组 Dice 系数：判断两条中文描述是不是在说同一件事。 */
+function diceSimilarity(left: string, right: string): number {
+  if (!left || !right) return 0;
+  const grams = (value: string): Map<string, number> => {
+    const out = new Map<string, number>();
+    for (let index = 0; index < value.length - 1; index += 1) {
+      const gram = value.slice(index, index + 2);
+      out.set(gram, (out.get(gram) ?? 0) + 1);
+    }
+    return out;
+  };
+  const a = grams(left);
+  const b = grams(right);
+  let intersection = 0;
+  let totalA = 0;
+  let totalB = 0;
+  for (const [gram, count] of a) {
+    totalA += count;
+    const other = b.get(gram);
+    if (other) intersection += Math.min(count, other);
+  }
+  for (const count of b.values()) totalB += count;
+  return (2 * intersection) / (totalA + totalB);
+}
+
+/**
+ * 两条已完成条目是不是「同一条被改写」。
+ *
+ * 只看相似度不够：真实重写常常是「前半句原样、后半句补证据」（用户 2026-12-12 的现场，
+ * 二元组相似度只有 0.41），而这种前半句一致恰恰是最强的「同一件事」信号。
+ */
+function looksReworded(previous: string, next: string): boolean {
+  const left = todoKey(previous);
+  const right = todoKey(next);
+  if (!left || !right) return false;
+  if (left === right) return true;
+  if (left.includes(right) || right.includes(left)) return true;
+  let common = 0;
+  while (common < left.length && common < right.length && left[common] === right[common]) common += 1;
+  // 8 个字符的共同开头（去掉标点后）已经很难是两条不同的任务。
+  if (common >= 8) return true;
+  return diceSimilarity(left, right) >= 0.5;
+}
+
 /**
  * 这次提交丢掉了上一份清单里的哪些「已完成」条目。
  *
@@ -116,6 +160,16 @@ function todoKey(content: string): string {
  * 判定只看「已完成项是否还在」这一条：已完成是**已验证的事实**，任何重规划都不该抹掉它，
  * 而正常续跑 / 加项 / 把某项改回 pending 都会保留原条目文字，不会被误拦。
  * 上一份清单没有已完成项（没进度可丢）或已全部完成（该归档、新清单就是新任务）时放行。
+ *
+ * **同一序号上「同一件事的改写」不算丢进度**（用户 2026-12-12 的假拦截）：
+ * 模型补到更准确的证据后会把某条已完成的描述重写一遍，例如
+ *
+ *   旧：拆开新根因：换包已成功但设备报 CM_PROB_FAILED_ADD；usbcciddriver.inf 要求类扩展…
+ *   新：拆开新根因：换包已成功但设备报 CM_PROB_FAILED_ADD；进一步证实类扩展 SmcCx0102…
+ *
+ * 逐字比较会把它判成「丢掉一条已完成」，于是**整份清单被拒**，清单停在原地 ——
+ * 这正是「项目不推进」的一种形态。现在：位置对齐 + 仍是已完成 + 判定为同一件事，
+ * 就视为改写；真正的整份重写（提交里已完成项明显变少、文字也对不上）照样拦下。
  */
 export function droppedCompletedTodos(
   previous: readonly TodoItem[] | undefined,
@@ -124,8 +178,29 @@ export function droppedCompletedTodos(
   if (!previous?.length) return [];
   const done = previous.filter((todo) => todo.status === 'completed');
   if (!done.length || done.length === previous.length) return [];
-  const kept = new Set(submitted.map((todo) => todoKey(todo.content)));
-  return done.filter((todo) => !kept.has(todoKey(todo.content))).map((todo) => todo.content);
+  const doneSubmitted = submitted.filter((todo) => todo.status === 'completed');
+  /** 提交里出现过的全部条目文字（含被改回 pending 的）：文字还在就不算丢进度。 */
+  const submittedKeys = new Set(submitted.map((todo) => todoKey(todo.content)));
+  const usedSlots = new Set<number>();
+  const missing: string[] = [];
+  done.forEach((todo, slot) => {
+    // 1) 归一化后逐字一致：最确定的「还在」（把它改回 pending 重做也算）。
+    if (submittedKeys.has(todoKey(todo.content))) return;
+    // 2) 同一序号上仍是已完成、且说的是同一件事：改写措辞，不算丢。
+    const positional = doneSubmitted[slot];
+    if (positional && !usedSlots.has(slot) && looksReworded(todo.content, positional.content)) {
+      usedSlots.add(slot);
+      return;
+    }
+    // 3) 换个位置重述同一件事也算。
+    const restated = doneSubmitted.findIndex((candidate, index) => !usedSlots.has(index) && looksReworded(todo.content, candidate.content));
+    if (restated >= 0) {
+      usedSlots.add(restated);
+      return;
+    }
+    missing.push(todo.content);
+  });
+  return missing;
 }
 
 /**

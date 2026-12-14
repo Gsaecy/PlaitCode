@@ -63,11 +63,33 @@ test('谈完才落到「等确认」；没谈完 / 还在等队友就继续谈',
   assert.equal(nextPhaseAfterRun({ phase: 'negotiate', done: true, pendingPeerAsks: 1 }), 'negotiate', '队友还没回话，别催甲方');
   assert.equal(nextPhaseAfterRun({ phase: 'negotiate', done: false, pendingPeerAsks: 0 }), 'negotiate');
   assert.equal(nextPhaseAfterRun({ phase: 'implement', done: true, pendingPeerAsks: 0 }), 'implement', '执行阶段不需要再谈');
+  /*
+   * 已到「等确认」就不能被一轮没跑完打回去 —— 2026-12-13 事故：
+   * 甲方确认过、两台也同意了，后续一轮被新消息顶掉，阶段退回「谈」，
+   * 自此写文件和命令全被判「方案未定」。
+   */
+  assert.equal(
+    nextPhaseAfterRun({ phase: 'awaiting-approval', done: false, pendingPeerAsks: 0 }),
+    'awaiting-approval',
+    '没跑完不等于方案作废',
+  );
+  assert.equal(
+    nextPhaseAfterRun({ phase: 'awaiting-approval', done: false, pendingPeerAsks: 2 }),
+    'awaiting-approval',
+    '等队友也不该把已出的方案打回「谈」',
+  );
 });
 
 test('确认 / 否决的判定：只认明确的话，宁可漏判也不错判', () => {
   for (const text of ['确认', '同意', '确认，按方案做', '按这个方案做', '可以', '开工吧', 'LGTM', 'go ahead']) {
     assert.equal(looksLikePlanApproval(text), true, `应当算确认：${text}`);
+  }
+  /*
+   * 这些是宿主自己让甲方说的话（拦截文案里原样写着），必须认。
+   * 认不出来 = 把唯一的出路堵上（2026-12-13 用户照发两遍仍被拦）。
+   */
+  for (const text of ['确认，开始做', '放行', '按这个做', '好，开始吧', '就按你说的做']) {
+    assert.equal(looksLikePlanApproval(text), true, `宿主提示过的确认说法要认：${text}`);
   }
   for (const text of ['不同意', '先别动手', '方案不行，重来', '第 2 步改一下', '为什么这么做？', '确认一下这个字段叫什么']) {
     assert.equal(looksLikePlanApproval(text), false, `不该算确认：${text}`);
@@ -227,7 +249,11 @@ test('拦在调用那一刻：面板在执行工具前先过阶段判定，且�
   );
   assert.match(panel, /syncPlanGate: phase/, '阶段要随这一轮传下去');
   assert.match(panel, /planGateBlockReason\(call\.function\.name, liveGate\)/, '拦的是**调用这一刻**的阶段（确认后立刻放行）');
-  assert.match(panel, /const liveGate = run\.syncRequirementId[\s\S]{0,160}phaseOf\(run\.syncRequirementId\)/, '阶段要现算，不能用起跑时的快照');
+  assert.match(
+    panel,
+    /const liveGate = liveRequirementId[\s\S]{0,200}reconcilePhase\(liveRequirementId\)/,
+    '阶段要现算，并且按群记录补齐（确认已到群里也要放行）',
+  );
   assert.doesNotMatch(
     panel,
     /options\?\.syncReadOnly \|\| [^\n]*allowsWriteTools/,
@@ -238,8 +264,8 @@ test('拦在调用那一刻：面板在执行工具前先过阶段判定，且�
 test('群里的活与队友消息同样受阶段约束（不是只拦对端需求）', () => {
   const panel = readFileSync('src/views/chatPanel.ts', 'utf8');
   // 群里直接说的话、队友发来的消息，都要带上当前需求的阶段。
-  const wired = panel.match(/syncPlanGate: active\.phase/g) ?? [];
-  assert.equal(wired.length, 2, '群消息与队友消息都要带阶段');
+  const wired = panel.match(/syncPlanGate: activePhase/g) ?? [];
+  assert.equal(wired.length, 2, '群消息与队友消息都要带（补齐后的）阶段');
   assert.match(panel, /activePhase\(\)/);
 });
 
@@ -465,6 +491,157 @@ test('阶段卡在「谈」时，甲方一句「确认」也能解锁（群里�
     assert.equal(service.phaseOf(id), 'negotiate', '发方案本身不该偷偷改阶段');
     assert.deepEqual(service.applyPlanDecision('确认，按方案做'), { requirementId: id, phase: 'implement' });
     assert.equal(planGateBlockReason('write_file', service.phaseOf(id)), undefined, '确认之后写操作要放行');
+  } finally {
+    service.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('确认落到「正在追问的那条需求」上：不能按 Map 顺序解锁别的旧需求', async () => {
+  const { LanSyncService } = await import('../sync/lanSync.js');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'hwchat-target-'));
+  const service = new LanSyncService(join(dir, 'state.json'), {
+    peer: () => me,
+    runRequirement: async () => true,
+    writeLedger: async () => undefined,
+    writeTranscript: async () => undefined,
+    log: () => undefined,
+  });
+  await service.load();
+  try {
+    const older = await service.shareRequirement('旧需求：改 A', undefined, []);
+    const olderId = older.requirement!.id;
+    service.setPhase(olderId, 'awaiting-approval');
+    const current = await service.shareRequirement('当前需求：只补文档', undefined, []);
+    const currentId = current.requirement!.id;
+    assert.equal(service.phaseOf(currentId), 'negotiate');
+
+    // 当前需求上有一条带选项的方案卡（2026-12-13 群里的真实形态）。
+    await service.postGroup({
+      author: 'agent',
+      phase: 'question',
+      body: '方案：只补文档，一行都不碰服务器。请确认后我再开始改文件。',
+      requirementId: currentId,
+      options: ['确认，按方案做', '先别动手，我要改方案'],
+    });
+    // 甲方点了当前这张卡；旧需求明明是 Map 里更早的「等确认」，不能被解锁。
+    assert.deepEqual(service.applyPlanDecision('确认，按方案做'), {
+      requirementId: currentId,
+      phase: 'implement',
+    });
+    assert.equal(service.phaseOf(olderId), 'awaiting-approval', '旧需求不该被这句确认解锁');
+    assert.equal(planGateBlockReason('write_file', service.phaseOf(currentId)), undefined);
+  } finally {
+    service.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('界面带回需求号时，确认只作用于那条需求', async () => {
+  const { LanSyncService } = await import('../sync/lanSync.js');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'hwchat-target-explicit-'));
+  const service = new LanSyncService(join(dir, 'state.json'), {
+    peer: () => me,
+    runRequirement: async () => true,
+    writeLedger: async () => undefined,
+    writeTranscript: async () => undefined,
+    log: () => undefined,
+  });
+  await service.load();
+  try {
+    const first = await service.shareRequirement('需求一', undefined, []);
+    const second = await service.shareRequirement('需求二', undefined, []);
+    const firstId = first.requirement!.id;
+    const secondId = second.requirement!.id;
+    for (const id of [firstId, secondId]) {
+      await service.postGroup({
+        author: 'agent',
+        phase: 'result',
+        body: '方案：只改文档。方案待甲方确认。',
+        requirementId: id,
+      });
+    }
+    assert.deepEqual(service.applyPlanDecision('确认，开始做', secondId), {
+      requirementId: secondId,
+      phase: 'implement',
+    });
+    assert.equal(service.phaseOf(firstId), 'negotiate', '明确点了第二条，就不该动第一条');
+  } finally {
+    service.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('群记录里已有方案 + 甲方确认：阶段自动补到「执行中」（卡住的会话能自愈）', async () => {
+  const { LanSyncService } = await import('../sync/lanSync.js');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'hwchat-reconcile-'));
+  const service = new LanSyncService(join(dir, 'state.json'), {
+    peer: () => me,
+    runRequirement: async () => true,
+    writeLedger: async () => undefined,
+    writeTranscript: async () => undefined,
+    log: () => undefined,
+  });
+  await service.load();
+  try {
+    const shared = await service.shareRequirement('A 服务端更新（先只读核对，再上传）', undefined, []);
+    const id = shared.requirement!.id;
+    await service.postGroup({
+      author: 'agent',
+      phase: 'result',
+      body: '方案（双方已同意，待甲方确认）：① 只读核对 → ② 备份 → ③ 上传 → ④ 重启。',
+      requirementId: id,
+    });
+    /*
+     * 甲方原话（2026-12-13 群里真的发了这句，但宿主没认出来）：
+     * 「确认，开始做」。旧代码让它落成一条新消息，阶段永远停在「谈」。
+     */
+    await service.postGroup({
+      author: 'user',
+      phase: 'requirement',
+      body: '确认，开始做',
+      requirementId: id,
+    });
+    service.setPhase(id, 'negotiate'); // 模拟被一轮没跑完的任务打回
+    assert.equal(service.reconcilePhase(id), 'implement', '方案 + 甲方确认都在群里，就该放行');
+    assert.equal(planGateBlockReason('write_file', service.phaseOf(id)), undefined);
+  } finally {
+    service.dispose();
+    // `setPhase` 是后台落盘：等它写完再删临时目录（否则偶发 ENOTEMPTY）。
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('只有确认、没有方案时不能自愈成执行（不能凭一句话开工）', async () => {
+  const { LanSyncService } = await import('../sync/lanSync.js');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'hwchat-reconcile-empty-'));
+  const service = new LanSyncService(join(dir, 'state.json'), {
+    peer: () => me,
+    runRequirement: async () => true,
+    writeLedger: async () => undefined,
+    writeTranscript: async () => undefined,
+    log: () => undefined,
+  });
+  await service.load();
+  try {
+    const shared = await service.shareRequirement('还没出方案的任务', undefined, []);
+    const id = shared.requirement!.id;
+    await service.postGroup({ author: 'user', phase: 'requirement', body: '确认，开始做', requirementId: id });
+    assert.equal(service.reconcilePhase(id), 'negotiate', '群里没有方案就不该被一句话解锁');
+    assert.ok(planGateBlockReason('write_file', service.phaseOf(id)));
   } finally {
     service.dispose();
     await rm(dir, { recursive: true, force: true });

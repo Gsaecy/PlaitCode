@@ -21,6 +21,23 @@ import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from
 import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 
 /**
+ * 决定这次请求要不要走代理，返回真正要用的地址（空字符串 = 直连）。
+ *
+ * 三种状态必须分开（用户 2026-12-12：「hwchat 的代理没法关闭」）：
+ *  - 地址为空 → 直连；
+ *  - 开关明确为 `false` → 直连（**地址保留**，下次打开开关立刻恢复）；
+ *  - 开关为 `true` 或老配置没有这一项（`undefined`）→ 用地址（沿用旧行为）。
+ *
+ * 为什么 `undefined` 要当「启用」：升级前的配置里只有 `hwchat.proxy`，
+ * 若默认当关，这些用户会在升级后突然变成直连、连不上服务器。
+ */
+export function resolveProxyAddress(settings: { proxy?: string; proxyEnabled?: boolean }): string {
+  const address = settings.proxy?.trim() ?? '';
+  if (!address) return '';
+  return settings.proxyEnabled === false ? '' : address;
+}
+
+/**
  * fetch 兼容的响应形状。
  *
  * `Response` 与代理路径返回的对象都满足它，所以上层（SSE 解析、错误读取、模型列表）

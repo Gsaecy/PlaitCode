@@ -172,6 +172,9 @@ Runner
 - 分段解析：`commandSegments`（`src/agent/conversationScope.ts:246`），用于识别 git 操作与逐段 `cd`。
 - bash 专有语法（进程替换 `<(…)`、`[[ ]]`、`=~`）自动切 `/bin/bash`（`toolExecutor.ts` 的 `bashOnlySyntax` / `shellFor`）。
 - 路径隔离：`commandPathViolation`（`src/agent/commandPaths.ts:135`），`/tmp` 等被改写为工作区内 `tmp/`（按 cwd 所属根选取，带 `mkdir -p`）。
+  - **工作区之外的目录用 `hwchat.extraRoots` 显式开放**（0.4.42）：家目录下的开机脚本、`C:\Windows\INF` 这类系统目录不该搬进仓库，把它加进设置后与工作区根同等对待。默认空 = 仍然只在工作区内；只收绝对路径，拒整盘根目录，目录不存在则不生效。`workspaceRoots()` 是唯一真源（路径解析、命令 cwd、`list_workspace_roots` 都用它），避免「命令能跑、读文件说越界」。
+  - 转义引号（`cmd /c "findstr /C:\"X\" …"`）先换占位符再扫，报错里的路径不再粘上 `2>nul`（0.4.42）。
+- **当前目录里的脚本**：VS Code 给扩展宿主设了 `NoDefaultCurrentDirectoryInExePath`，`cmd /c fix-reader.cmd` 找不到当前目录的文件。失败后 `absoluteScriptCommand` 补 `.\` 自动重跑一次并说明原因（0.4.42）。
 - 超时（120s）、输出上限（200KB）、后台进程表、进程树 kill。
 - **输出编码**（`src/agent/commandEncoding.ts`）：Windows 的 `cmd` / `dir` / `findstr` 按控制台代码页（936＝GBK）输出，`String(chunk)` 一律按 UTF-8 解会把中文报错变成乱码，模型读不懂就只能重复同一条命令。现在每个流各一个 `CommandOutputDecoder`：默认 UTF-8（`stream: true`，跨 chunk 的半个汉字不会误判），解出 U+FFFD 就切到本地编码（GBK → gb18030 → big5 → shift_jis → euc-kr → windows-1252），收尾 flush。
 - **shell 选择**（`shellFor` + `spawnShellCommand`）：Windows 上默认 cmd.exe，只在需要时切 PowerShell —— ① 引号外的真管道 + `powershell` 调用；② 任何标准动词的 `Verb-Noun` cmdlet（动词表，不是手写清单）；③ 引号外的 `;` 串联（cmd 把 `;` 当参数分隔符）。cmd 专属串联（`&` / `&&` / `||`）与 `%VAR%` 展开则一律留在 cmd。切过去时用参数数组调用，并先执行 `[Console]::OutputEncoding = UTF8` 前置（否则 PowerShell 会把原生命令的 UTF-8 stderr 当 GBK 解码）。
@@ -280,7 +283,7 @@ Runner
 | SSE 流式 + `tool_calls` 增量拼装 + `reasoning_content` | `deepseekClient.ts` |
 | 空闲超时与「卡住」区分（`StreamStalledError`） | `deepseekClient.ts:129-145`、`abortReason.ts:73` |
 | 瞬时故障重试（`TRANSIENT_STATUS_ATTEMPTS = 4`，尊重 `Retry-After`） | `deepseekClient.ts:1032` |
-| 代理 + 按主机直连名单 | `proxyFetch.ts`、`plaitcode.proxyBypassHosts` |
+| 代理开关 + 按主机直连名单 | `proxyFetch.ts` 的 `resolveProxyAddress()`、`hwchat.proxyEnabled`、`hwchat.proxyBypassHosts` |
 | 分段连通性诊断 | `netProbe.ts` / `netDiagnostics.ts` |
 | 出站 JSON 清洗（孤立代理项 → 服务端 400） | `deepseekClient.ts` 的 `encodeBody` |
 | 图片生成 / 远程图片 / 纯文本模型降级 | `imageRequest.ts` / `remoteImages.ts` / `visionFallback.ts` |
@@ -291,6 +294,15 @@ Runner
 
 - 宿主处理约 60 种入站消息（`send` / `stop` / `approvalResponse` / `loadOlder` / `resolveAttachmentSrc` / `layoutReport` …）。
 - 渲染：流式增量 + 工具步骤折叠（防闪动）+ 大输出懒加载。
+- **一条回复不得跨越用户的回答**：`ask_user_choice` 挂起期间用户拍板后，用
+  `splitActiveResponse()` 收口当前气泡、`ensureActiveResponse()` 懒建下一段（锚点 = 用户回答）。
+  否则回答之后的所有输出都会渲染在回答上方，回答气泡被永久钉在对话最底下（0.4.41）。
+- **收尾期间发的消息不丢**：这一轮 `taskQueue` 已不接受新任务时，消息进 `deferredSends`，
+  在 `send()` 的 `finally` 放开锁之后补发（锁还握着时补发会被判「面板正忙」再退回一次），
+  另有 20 秒兜底看门狗（0.4.40）。
+- **运行收尾的顺序**（0.4.43）：先删 `runs` 登记再做写盘（任务记忆 / 项目文档），
+  且写盘有 15 秒上限、项目文档改后台 —— 否则慢 IO 会让界面永远显示「Agent 正在收尾」
+  并一直占着发送锁，用户只能重载窗口。「收尾期间发的消息」可以用停止按钮提前发出。
 - 图片：两级兜底（先请宿主重新解析 `asWebviewUri`，再退回缩略图）。
 - CSP（`chatPanel.ts:5894`、`settingsPanel.ts:433`）：
   `default-src 'none'; style-src ${cspSource}; script-src 'nonce-…'; img-src ${cspSource} data:;`

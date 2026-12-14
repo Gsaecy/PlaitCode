@@ -52,7 +52,7 @@ import { userTextOfTaskRequest } from '../agent/taskQueue';
 import { grantFromFollowUp } from '../agent/conversationScope';
 import { badgeBinding, chooseProjectRoot, projectNameOf, rootsFromChangedFiles, samePath } from '../agent/workspacePaths';
 import { hasApiKey, resolveEmbeddingKey } from '../core/apiKeys';
-import { fetchViaProxy } from '../providers/proxyFetch';
+import { fetchViaProxy, resolveProxyAddress } from '../providers/proxyFetch';
 import { buildConversationHistoryDigest } from '../core/conversationHistory';
 import { outcomeOf, renderWorkDigest, requestBytesOf, requestPayloadOf } from '../core/contextWindow';
 import { contextLoad } from '../core/contextBudget';
@@ -214,7 +214,10 @@ import {
   markReady,
   markRecovered,
   WEBVIEW_HEARTBEAT_INTERVAL_MS,
+  WEBVIEW_HEARTBEAT_MAX_RECOVERIES,
+  WEBVIEW_HEARTBEAT_SLOW_MS,
   WEBVIEW_HEARTBEAT_TIMEOUT_MS,
+  heartbeatAction,
   WEBVIEW_READY_TIMEOUT_MS,
   webviewErrorMessage,
   webviewHealthVerdict,
@@ -239,9 +242,75 @@ interface ChatPanelCallbacks {
   ensurePrivacyConsent: () => Promise<boolean>;
   /** 诊断日志（可选）：只记录事件与错误，不含正文、附件或凭据。 */
   log?: (line: string) => void;
+  /**
+   * 「界面为什么是白的」这类关键日志。
+   *
+   * 必须和普通诊断日志分开：普通日志落在 `output.debug()`，而 VS Code 默认日志级别是
+   * info —— **debug 会被直接丢掉**。2026-12-12 查白屏时就吃了这个亏：代码里明明有
+   * `[webview] 开始解析`，日志文件里一条都没有，于是「没日志」被误读成「没被调用」，
+   * 结论直接跑偏。白屏是低频但致命的问题，这几行必须留在默认级别里。
+   */
+  logView?: (line: string) => void;
 }
 
+/** 收尾写盘（任务记忆落库）的等待上限：超了就放行发送，别把界面卡在「收尾中」。 */
+const RUN_BOOKKEEPING_TIMEOUT_MS = 15_000;
+
+/**
+ * 等一件事，但最多等这么久。
+ *
+ * 用途见运行收尾：`flushTaskMemory` 是真实文件 IO，正常是毫秒级，但不该成为
+ * 「能不能发下一条消息」的无限期阻塞点。超时后继续往下走，只记一行日志。
+ */
+function withDeadline<T>(work: Promise<T>, ms: number, onTimeout: () => void): Promise<T | undefined> {
+  return new Promise<T | undefined>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { onTimeout(); } catch { /* 日志失败不影响放行 */ }
+      resolve(undefined);
+    }, ms);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    work.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(undefined);
+      },
+    );
+  });
+}
+
+/** 收尾期间用户发的消息：兜底重试间隔（见 `ChatPanel.armDeferredSendWatch`）。 */
+const DEFERRED_SEND_RETRY_MS = 20_000;
+
 interface PendingContext extends MessageContext {}
+
+/**
+ * 用户在这一轮「收尾阶段」发来的消息。
+ *
+ * 真实故障（用户 2026-12-12）：「对话中发消息进去，结果输入的内容没法发送到对话，
+ * 提示 agent 正在收尾」。界面在发送那一刻就清空了输入框（`submit()` 里
+ * `promptInput.value = ''`），宿主再一句「请稍后再次发送」—— 用户打的那句话**就没了**，
+ * 要自己重打一遍。而「收尾」正是最长的阶段之一（落盘、任务记忆、项目文档、语义索引…）。
+ *
+ * 现在不丢：先记在这里，那一轮真正结束后自动发出去。
+ */
+interface DeferredUserSend {
+  content: string;
+  context?: MessageContext;
+  attachments: MessageContext[];
+  /** 进入延迟队列的时刻（日志用）。 */
+  at: number;
+}
 
 interface ClipboardFile {
   name: string;
@@ -430,6 +499,13 @@ interface ConversationRun {
    * 会白写几十次 manifest。
    */
   lastPendingPersisted?: string;
+  /**
+   * 「用户的回答把这一轮切成两段」之后，下一段回复的锚点。
+   *
+   * 见 `splitActiveResponse` / `ensureActiveResponse`：第一条要等到真的有输出才建，
+   * 免得用户选了「不要再做」时留下一条空壳气泡。
+   */
+  continuation?: { nodeId: string; anchorUserMessageId: string };
 }
 
 interface PendingApproval {
@@ -888,12 +964,18 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
   /**
    * 预热「提供语言模型工具的扩展」。
    *
-   * 必须等到用户真的要聊天时再做（打开面板 / 发送消息），不能在扩展激活后
-   * 无条件执行：`warmToolContributors` 会对**所有**声明了 languageModelTools 的
-   * 扩展调用 `extension.activate()`，其中常见的有 Copilot Chat、Claude Code、
-   * Codex 这类本身就很重的 AI 扩展。HWChat 在 `onStartupFinished` 就激活，
-   * 一秒钟后再把别人全部拉起来，等于「装了 HWChat，开机就被别的扩展吃 CPU」。
-   * 本机日志里能直接看到这条链：`root cause: honor-world.hwchat`。
+   * **不能**在面板打开（`resolveWebviewView`）时做 —— 那正是内存与卡顿的来源。
+   *
+   * 实测（用户机器 2026-12-12 的 `exthost.log`）：HWChat 一激活，紧跟着就是
+   * `vscode.mermaid-markdown-features / ms-python.python / vscjava.vscode-java-debug /
+   * vscjava.vscode-java-dependency … root cause: honor-world.hwchat` —— 也就是说
+   * 「打开 HWChat 面板」这一个动作，把 Java 语言服务、Python、Mermaid 全部拉进了
+   * 同一个扩展宿主；宿主常驻内存从一两百 MB 涨到 500 MB 以上，还在启动 17 秒后
+   * 被 VS Code 标记为 `unresponsive`。面板是常驻的，等于每次开窗口都付一遍这笔钱。
+   *
+   * 现在只在**真的要发消息跑模型**时预热（见 `send()`），桥接工具「按 id 找不到」
+   * 时还会再补一次（见 `VscodeToolBridge.executeExternal`）—— 功能不变，代价挪到
+   * 用户真的要用的时候。
    */
   private warmNativeTools(): void {
     void this.vscodeTools.warmToolContributors().catch(() => undefined);
@@ -909,12 +991,12 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
      * 断言不出这件事，只能靠猜。现在解析开始 / html 赋完 / ready 到达三处都写一行，
      * 出问题时直接看 HWChat 输出面板。
      */
-    this.log(`[webview] 开始解析对话框视图（第 ${this.webviewGeneration + 1} 次，已可见=${webviewView.visible ? '是' : '否'}）`);
+    this.logView(`[webview] 开始解析对话框视图（第 ${this.webviewGeneration + 1} 次，已可见=${webviewView.visible ? '是' : '否'}）`);
     try {
       this.resolveWebviewViewInner(webviewView);
-      this.log('[webview] 对话框视图解析完成');
+      this.logView('[webview] 对话框视图解析完成');
     } catch (error) {
-      this.log(`[webview] 对话框视图解析失败：${error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error)}`);
+      this.logView(`[webview] 对话框视图解析失败：${error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error)}`);
       throw error;
     }
   }
@@ -928,6 +1010,24 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
      */
     this.webviewGeneration += 1;
     this.pushedMessagesKey = '';
+    /*
+     * `localResourceRoots` 里混着工作区根目录 —— 多根工作区、刚被删掉的文件夹、
+     * 远程 URI 都可能让这里抛异常。它一抛，整个 resolve 就中断、`webview.html`
+     * 永远赋不上，屏幕上就是**一块均匀的空白**（2026-12-12 截图就是这样）。
+     * 所以退一步用最小集合，宁可少几张图片，也要让界面出来。
+     */
+    const baseRoots = [
+      vscode.Uri.joinPath(this.extensionUri, 'media'),
+      vscode.Uri.joinPath(this.extensionUri, 'resources'),
+      this.attachmentStorageUri,
+      vscode.Uri.joinPath(this.attachmentStorageUri, 'assets'),
+    ];
+    let roots = baseRoots;
+    try {
+      roots = [...baseRoots, ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri)];
+    } catch (error) {
+      this.logView(`[webview] 计算资源根目录失败，退回最小集合：${error instanceof Error ? error.message : String(error)}`);
+    }
     webviewView.webview.options = {
       enableScripts: true,
       /*
@@ -941,15 +1041,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
        * 服务拒绝服务它 —— `<img>` 触发 error，用户看到的就是「图片未能加载」。
        * 我之前的验证用的是模拟资源主机，绕过了这条限制，所以三次都「测过没问题」。
        */
-      localResourceRoots: [
-        vscode.Uri.joinPath(this.extensionUri, 'media'),
-        vscode.Uri.joinPath(this.extensionUri, 'resources'),
-        this.attachmentStorageUri,
-        // 往群消息里发的图片落在 globalStorage/assets：显式加一个根，
-        // 免得资源服务把它当外部文件拒掉（那时 <img> 只剩 alt 文字）。
-        vscode.Uri.joinPath(this.attachmentStorageUri, 'assets'),
-        ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri),
-      ],
+      localResourceRoots: roots,
     };
     // 每次重新解析（首次打开 / 被销毁后重建）都当作一个全新的 webview：健康度归零。
     this.webviewHealth = freshWebviewHealth();
@@ -962,7 +1054,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
          */
         const verdict = validateIncomingMessage(message);
         if (!verdict.ok) {
-          this.log(`[webview] 丢弃异常入站消息：${verdict.reason}`);
+          this.logView(`[webview] 丢弃异常入站消息：${verdict.reason}`);
           return;
         }
         void this.handleMessage(message as IncomingMessage);
@@ -991,8 +1083,14 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
        * 界面仍然是白的。这就是「切走再切回来，对话框不见了」的形态。
        */
       const verdict = webviewHealthVerdict(this.webviewHealth, Date.now());
-      if (verdict === 'recover' || verdict === 'give-up') {
-        this.log(`[webview] 视图重新可见但界面未就绪（${verdict}），重新赋值 HTML`);
+      /*
+       * 关键补充（2026-12-12）：`htmlSetAt === 0` 表示这个视图**从来没被赋过 HTML**
+       * —— 例如视图一直藏在折叠的容器里、等用户切过来才第一次可见。旧代码只在
+       * `recover`/`give-up` 时重赋，于是这种「第一次可见」的情况只推状态、不赋 HTML：
+       * 往一个空文档里发消息，界面就是白的。
+       */
+      if (!this.webviewHealth.htmlSetAt || verdict === 'recover' || verdict === 'give-up') {
+        this.logView(`[webview] 视图重新可见但界面未就绪（${this.webviewHealth.htmlSetAt ? verdict : 'never-assigned'}），重新赋值 HTML`);
         this.webviewHealth = markRecovered(this.webviewHealth, Date.now());
         this.assignWebviewHtml('visible-again');
       }
@@ -1001,7 +1099,8 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
       });
     }, undefined, this.disposables);
     // 面板真的被打开（用户要看对话）时才去激活其它扩展提供的工具。
-    this.warmNativeTools();
+    // 注意：这里**只赋值 HTML**，不再预热其它扩展（见 `warmNativeTools` 的说明：
+    // 预热会把 Java/Python/Mermaid 拉进同一个宿主，面板是常驻的，代价太高）。
     void this.sendState();
   }
 
@@ -1314,7 +1413,11 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
      * 所以阶段不再收窄工具清单：工具始终在模型手里，写操作由 `planGateBlockReason` 在
      * **调用那一刻**拦下并说明原因。只有「两台项目不一致」才继续走工具清单收窄（写错地方）。
      */
-    const phase = this.lanSync.phaseOf(requirement.id);
+    /*
+     * 开跑前先按群记录补齐阶段：方案和甲方的确认可能都已经在群里，
+     * 只是上一轮没正常收尾、阶段没推进。不补的话这一轮又会拿着「谈」的旧值开跑。
+     */
+    const phase = this.lanSync.reconcilePhase(requirement.id);
     const readOnly = resolveSyncReadOnly({ ...(options.readOnly ? { projectMismatch: true } : {}) });
     const prompt = [
       requirementPromptForLocal(requirement, this.lanSync.localPeer(), groupLines, {
@@ -1421,11 +1524,12 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
      * 阶段约束按**当前需求**的阶段走（没有需求就不拦）。
      */
     const active = this.lanSync.activePhase();
+    const activePhase = active ? this.lanSync.reconcilePhase(active.requirementId) : undefined;
     await this.send(prompt, undefined, undefined, undefined, undefined, undefined, {
       origin: 'sync',
       // 气泡只留队友说的原话，处理规则是给模型的。
       displayText: note.body,
-      ...(active ? { syncPlanGate: active.phase } : {}),
+      ...(activePhase ? { syncPlanGate: activePhase } : {}),
     });
     return true;
   }
@@ -1448,8 +1552,10 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
   private webviewWatchdog?: ReturnType<typeof setTimeout>;
   /** 最后一次收到界面心跳的时刻（0 = 还没收到）。见 `armHeartbeatWatch`。 */
   private lastWebviewPingAt = 0;
-  private heartbeatWatchdog?: ReturnType<typeof setInterval>;
+  private heartbeatWatchdog?: ReturnType<typeof setTimeout>;
   private heartbeatRebuilds = 0;
+  /** 快速重建额度用尽后进入慢速档（每 60 秒一次），不再永久放弃。 */
+  private heartbeatSlow = false;
   /** 合并状态推送用的定时器（见 `scheduleStatePush`）。 */
   private statePushTimer?: ReturnType<typeof setTimeout>;
   /** 「群里的活在哪条对话里跑」只提示一次，不刷屏。 */
@@ -1849,6 +1955,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     text: string,
     assignee?: { id: string; name: string },
     attachmentIds: readonly string[] = [],
+    requirementId?: string,
   ): Promise<void> {
     /*
      * 先看这句话是不是**在确认 / 否决方案**（用户 2026-11-26 的流程：
@@ -1859,7 +1966,12 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
      *  - 否决 → 退回谈判阶段（继续只读），按他的意见重谈。
      * 都不是 → 走原来的「新需求 / 回答追问」判断。
      */
-    const decision = this.lanSync?.applyPlanDecision(text);
+    /*
+     * `requirementId` 是**界面点的那条气泡**的需求号。没有它时只能猜：
+     * 2026-12-13 的事故就是点中了当前方案卡，却解锁了几条更早的「等确认」需求，
+     * 当前那条仍然判「方案未定」。
+     */
+    const decision = this.lanSync?.applyPlanDecision(text, requirementId);
     /*
      * 甲方在群里说话了 = 「停止执行」结束。
      *
@@ -1908,11 +2020,12 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
      * 不传阶段（还没有任何需求）就不拦 —— 那时没有「需要配合的工作」可谈。
      */
     const active = this.lanSync?.activePhase();
+    const activePhase = active ? this.lanSync?.reconcilePhase(active.requirementId) : undefined;
     await this.send(text, undefined, undefined, undefined, undefined, undefined, {
       origin: 'group',
       ...(assignee ? { assignee: assignee.id, assigneeName: assignee.name } : {}),
       ...(attachments.length ? { attachments } : {}),
-      ...(active ? { syncPlanGate: active.phase } : {}),
+      ...(activePhase ? { syncPlanGate: activePhase } : {}),
     });
   }
 
@@ -2230,7 +2343,11 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     waiting: number;
   }): void {
     if (!this.lanSync || !input.requirementId) return;
-    const current = this.lanSync.phaseOf(input.requirementId);
+    /*
+     * 先用群记录补齐：这一轮可能是被顶掉的、没正常收尾的，`nextPhaseAfterRun()` 不会
+     * 再把「等确认」打回「谈」；但已经到了的阶段也要能从群里的方案 + 甲方确认补上来。
+     */
+    const current = this.lanSync.reconcilePhase(input.requirementId);
     const autonomous = this.lanSync.autonomous();
     /*
      * 模型可能已经**把方案发出来了**（正文里有「方案待甲方确认」），但这一轮并不是
@@ -2652,11 +2769,29 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
   private assignWebviewHtml(reason = 'init'): void {
     if (!this.view) return;
     this.webviewHealth = markHtmlSet(this.webviewHealth, Date.now());
-    const html = this.html(this.view.webview);
+    /*
+     * 生成 HTML 必须兜底（2026-12-12 补）。
+     *
+     * 用户截图上那块面板是**均匀的浅灰**：没有文字、没有兜底卡片 —— 说明
+     * `webview.html` 根本没赋上。`html()` 是个几千行的模板（i18n、图标、资源 URI），
+     * 任何一处抛异常都会让整个 resolve 崩掉，而以前这个异常只写在 **debug** 日志里
+     * （默认级别直接丢掉），于是界面上什么提示都没有，只剩一片空白。
+     *
+     * 现在：生成失败就赋一份自包含的最简页面（内联样式，不依赖 media/ 里的任何文件），
+     * 把错误原文和「怎么办」直接写在面板上 —— 白屏在物理上不再可能。
+     */
+    let html: string;
+    try {
+      html = this.html(this.view.webview);
+    } catch (error) {
+      const detail = error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error);
+      this.logView(`[webview] 生成界面 HTML 失败（${reason}）：${detail}`);
+      html = emergencyHtml(detail);
+    }
     this.view.webview.html = html;
     const scripts = (html.match(/<script /g) ?? []).length;
-    this.log(`[webview] 已把界面 HTML 赋给 webview（${reason}，${html.length} 字节，${scripts} 个脚本）；等它报 ready`);
-    if (reason !== 'init') this.log(`[webview] 重新加载界面（${reason}）`);
+    this.logView(`[webview] 已把界面 HTML 赋给 webview（${reason}，${html.length} 字节，${scripts} 个脚本）；等它报 ready`);
+    if (reason !== 'init') this.logView(`[webview] 重新加载界面（${reason}）`);
     this.armWebviewWatchdog();
   }
 
@@ -2673,12 +2808,12 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
       const verdict = webviewHealthVerdict(this.webviewHealth, Date.now());
       if (verdict === 'recover') {
         this.webviewHealth = markRecovered(this.webviewHealth, Date.now());
-        this.log('[webview] 界面 8 秒没有就绪（可能是白屏），自动重新加载一次');
+        this.logView('[webview] 界面 8 秒没有就绪（可能是白屏），自动重新加载一次');
         this.assignWebviewHtml('watchdog');
         return;
       }
       if (verdict === 'give-up') {
-        this.log('[webview] 界面仍未就绪，自动重载已用尽；可运行「HWChat: 重新加载界面」或重载窗口');
+        this.logView('[webview] 界面仍未就绪，自动重载已用尽；可运行「HWChat: 重新加载界面」或重载窗口');
         return;
       }
       if (verdict === 'waiting') this.armWebviewWatchdog();
@@ -2705,10 +2840,10 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
      * 现在：聚焦容器 + 视图会强制 VS Code 重新解析一次（`open()` 一直用的就是这两条命令）。
      */
     if (!this.view) {
-      this.log('[webview] 还没有视图句柄：聚焦 HWChat 视图，强制 VS Code 重新解析');
+      this.logView('[webview] 还没有视图句柄：聚焦 HWChat 视图，强制 VS Code 重新解析');
       void this.requestViewResolution().then((resolved) => {
         if (!resolved) {
-          this.log('[webview] 视图仍未解析（VS Code 没有把界面交出来）；可再试一次或重载窗口');
+          this.logView('[webview] 视图仍未解析（VS Code 没有把界面交出来）；可再试一次或重载窗口');
           return;
         }
         this.assignWebviewHtml(`${reason}-after-focus`);
@@ -2746,9 +2881,10 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
    * 这是「白屏」最后一道自愈：渲染进程死掉之后，VS Code 不会重建那块 iframe，
    * 也不会再调 `resolveWebviewView` —— 只有重新赋 `webview.html` 能把它救回来。
    */
-  private armHeartbeatWatch(): void {
+  private armHeartbeatWatch(delayMs = WEBVIEW_HEARTBEAT_INTERVAL_MS): void {
     if (this.heartbeatWatchdog) return;
-    const timer = setInterval(() => {
+    const timer = setTimeout(() => {
+      this.heartbeatWatchdog = undefined;
       const verdict = heartbeatVerdict({
         visible: this.view?.visible === true,
         lastPingAt: this.lastWebviewPingAt,
@@ -2756,30 +2892,40 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
         rebuilds: this.heartbeatRebuilds,
         now: Date.now(),
       });
-      if (verdict === 'ok' || verdict === 'waiting') return;
-      if (verdict === 'give-up') {
-        this.log('[webview] 界面多次没有任何心跳，自动重建已用尽；可运行「HWChat: 重新加载界面」或重载窗口');
-        if (this.heartbeatWatchdog) {
-          clearInterval(this.heartbeatWatchdog);
-          this.heartbeatWatchdog = undefined;
-        }
+      if (verdict === 'ok' || verdict === 'waiting') {
+        this.armHeartbeatWatch(this.heartbeatSlow ? WEBVIEW_HEARTBEAT_SLOW_MS : WEBVIEW_HEARTBEAT_INTERVAL_MS);
         return;
       }
+      /*
+       * `give-up` 的含义改成「快速额度用完了」，不是「不再管了」。
+       *
+       * 旧实现用完 3 次就 `clearInterval` 且不再重建 —— 那正是「白屏以后一直白、
+       * 必须重载窗口」的成因：前三次重建可能刚好撞上渲染进程正忙（大对话首次渲染、
+       * 界面被系统挂起），四次之后它就再也不试了。现在退到慢速档继续试。
+       * 慢速档只记一次日志，避免刷屏。
+       */
+      const action = heartbeatAction(verdict);
+      if (action === 'rebuild-slow' && !this.heartbeatSlow) {
+        this.heartbeatSlow = true;
+        this.logView(`[webview] 界面连续 ${WEBVIEW_HEARTBEAT_MAX_RECOVERIES} 次没有任何心跳；改为每 ${Math.round(WEBVIEW_HEARTBEAT_SLOW_MS / 1000)} 秒放慢重试（仍会自动恢复，不必重载窗口）`);
+      }
       this.heartbeatRebuilds += 1;
-      this.log(`[webview] 界面 ${Math.round(WEBVIEW_HEARTBEAT_TIMEOUT_MS / 1000)} 秒没有任何心跳（第 ${this.heartbeatRebuilds} 次），重建界面`);
+      this.logView(`[webview] 界面 ${Math.round(WEBVIEW_HEARTBEAT_TIMEOUT_MS / 1000)} 秒没有任何心跳（第 ${this.heartbeatRebuilds} 次），重建界面`);
       this.lastWebviewPingAt = Date.now();
       this.webviewHealth = markRecovered(this.webviewHealth, Date.now());
       this.assignWebviewHtml('heartbeat-lost');
-    }, WEBVIEW_HEARTBEAT_INTERVAL_MS);
+      this.armHeartbeatWatch(this.heartbeatSlow ? WEBVIEW_HEARTBEAT_SLOW_MS : WEBVIEW_HEARTBEAT_INTERVAL_MS);
+    }, delayMs);
     (timer as unknown as { unref?: () => void }).unref?.();
     this.heartbeatWatchdog = timer;
   }
 
   /** 心跳状态（日志 / 测试用）。 */
-  webviewHeartbeatState(): { lastPingAt: number; rebuilds: number; watching: boolean } {
+  webviewHeartbeatState(): { lastPingAt: number; rebuilds: number; slow: boolean; watching: boolean } {
     return {
       lastPingAt: this.lastWebviewPingAt,
       rebuilds: this.heartbeatRebuilds,
+      slow: this.heartbeatSlow,
       watching: Boolean(this.heartbeatWatchdog),
     };
   }
@@ -2855,10 +3001,22 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
    */
   stop(): void {
     const run = this.viewedRun;
-    if (!run) return;
+    if (!run) {
+      /*
+       * 没有正在跑的轮次：可能只是「收尾那几步还没完」。这种情况下停止按钮也不能当没看见 ——
+       * 把「收尾期间排队的消息」直接发出去，用户按了停止就该看到结果。
+       */
+      void this.flushDeferredSends(this.activeConversationId ?? '').catch(() => undefined);
+      return;
+    }
     const killed = this.toolExecutor.killRunProcesses(run.controller.signal);
     run.controller.abort();
     if (killed) this.log(`[stop] 已立即终止 ${killed} 个子进程`);
+    /*
+     * 停止就是「我现在就要发」：abort 之后那一轮的 finally 会补发，但如果它卡在
+     * 收尾写盘上，用户会继续等。这里先试一次（锁还握着时会自动跳过）。
+     */
+    void this.flushDeferredSends(run.conversationId).catch(() => undefined);
   }
 
   /**
@@ -2908,6 +3066,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
       clearTimeout(this.statePushTimer);
       this.statePushTimer = undefined;
     }
+    for (const conversationId of [...this.deferredWatch.keys()]) this.clearDeferredSendWatch(conversationId);
     // 关窗口前把还没落盘的任务记忆写掉：这是下一轮的记忆，不能只停在去抖计时器里。
     for (const conversationId of [...this.pendingTaskMemory.keys()]) {
       // 走合并路径：直接写 `pending.nodes` 会把上一轮做完的任务覆盖掉（真实丢记忆点）。
@@ -2932,6 +3091,15 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
    * 就凭空消失了。所以这些 id 必须排除在清除之外。
    */
   private readonly startingConversationIds = new Set<string>();
+
+  /**
+   * 「上一轮还在收尾时」用户发的消息：按对话存着，那一轮结束后自动发出。
+   *
+   * 见 `DeferredUserSend`：这样用户的输入不会因为一句「请稍后再次发送」而消失。
+   */
+  private readonly deferredSends = new Map<string, DeferredUserSend[]>();
+  /** 排队消息的兜底重试定时器（见 `armDeferredSendWatch`）。 */
+  private readonly deferredWatch = new Map<string, ReturnType<typeof setTimeout>>();
 
   /**
    * 上一次推给 webview 的那份消息列表的「画面签名」。
@@ -2987,6 +3155,13 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     if (this.activeConversationId === id) return;
     this.activeConversationId = id;
     this.draftEpoch.bump();
+    /*
+     * 切回某条对话时，把「它收尾期间用户发的消息」补发掉 ——
+     * 那些消息当时因为用户已经切走而留了下来（见 `flushDeferredSends`）。
+     */
+    if (id && this.deferredSends.has(id)) {
+      void this.flushDeferredSends(id).catch(() => undefined);
+    }
   }
 
   private async handleMessage(message: IncomingMessage): Promise<void> {
@@ -2996,7 +3171,10 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
           // webview 活了：记一笔，看门狗据此判断「要不要重赋 html」。
           this.webviewHealth = markReady(this.webviewHealth, Date.now());
           this.lastWebviewPingAt = Date.now();
-          this.log('[webview] 界面已就绪（收到 ready）');
+          // 界面真的起来了：重建额度归零，下次再白屏还能享受「快速重建」而不是慢速档。
+          this.heartbeatRebuilds = 0;
+          this.heartbeatSlow = false;
+          this.logView('[webview] 界面已就绪（收到 ready）');
           if (this.webviewWatchdog) {
             clearTimeout(this.webviewWatchdog);
             this.webviewWatchdog = undefined;
@@ -3017,7 +3195,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
            * 界面自己抛的错。以前这类错误只活在 webview 的 devtools 里，宿主日志一个字没有 ——
            * 出问题只能靠猜（用户 2026-11-26 的反问正是如此）。现在直接进输出面板。
            */
-          this.log(webviewErrorMessage(message));
+          this.logView(webviewErrorMessage(message));
           break;
         case 'layoutReport':
           await this.reportLayout(message.report);
@@ -3155,12 +3333,20 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
               }
             }
             const label = tt('decision.choiceMessage', { title: chosen.title });
-            await this.recordDecisionAnswer(pending.conversationId, {
+            const answerMessageId = await this.recordDecisionAnswer(pending.conversationId, {
               content: label,
               context,
               attachments,
               answer: [label, ...manifest].join('\n'),
             });
+            /*
+             * 回答之后 agent 还会接着写：把当前回复收口，后续输出另起一条挂在
+             * 这条回答之后（否则回答气泡会被永久钉在对话最底下）。
+             */
+            const run = this.runs.get(pending.conversationId);
+            if (run && run.runId === pending.runId) {
+              await this.splitActiveResponse(run, answerMessageId);
+            }
             await this.post({ type: 'attachments', attachments: this.pendingAttachmentsForWebview() });
           }
           pending.resolve(chosenIndex);
@@ -3382,10 +3568,77 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     if (errors.length) await this.post({ type: 'toast', tone: 'warning', text: errors.join('\n') });
   }
 
-  private async queueRunningMessage(text: string): Promise<void> {
-    const run = this.viewedRun;
-    const content = text.trim();
+  /**
+   * 把「上一轮还在收尾时」用户发的消息发出去。
+   *
+   * 只在用户还看着那条对话时发：`send()` 的目标是 `activeConversationId`，
+   * 用户已经切走的话，直接发会把内容送进**另一条对话**。那种情况下原样留着，
+   * 等切回来时再发（见 `setActiveConversation`）。
+   */
+  private async flushDeferredSends(conversationId: string): Promise<void> {
+    const queued = this.deferredSends.get(conversationId);
+    if (!queued?.length) return;
+    if (this.activeConversationId !== conversationId) {
+      this.log(`[send] ${conversationId} 的收尾已结束，但当前看的是别的对话：${queued.length} 条消息留到切回来再发`);
+      return;
+    }
+    // 这一轮如果又起了新的（收尾结束前用户又发了别的），也要等它结束，别插队。
+    if (this.runs.has(conversationId)) return;
     /*
+     * 锁还在手上就先别发：`send()` 见 `pendingSends` 有值会按「面板正忙」退回，
+     * 排队的消息不但发不出去，还会再弹一次提示。等它的 `finally` 放开锁再进来
+     * （`send()` 的 finally 与看门狗都会再调一次）。
+     */
+    if (this.pendingSends.has(conversationId)) return;
+    this.deferredSends.delete(conversationId);
+    this.clearDeferredSendWatch(conversationId);
+    this.log(`[send] 收尾结束，补发 ${queued.length} 条排队消息`);
+    for (const item of queued) {
+      try {
+        // 附件与引用上下文要原样还回草稿位：`send()` 只认这两处。
+        if (item.context) this.pendingContext = item.context;
+        if (item.attachments.length) this.pendingAttachments.push(...item.attachments);
+        await this.send(item.content);
+        this.log(`[send] 补发的排队消息已发出（等了 ${Math.max(0, Math.round((Date.now() - item.at) / 1000))} 秒）`);
+      } catch (error) {
+        this.log(`[send] 补发排队消息失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  /**
+   * 排队消息的兜底看门狗。
+   *
+   * 为什么需要：补发挂在「运行收尾 → 锁释放 → flush」这条链上，而收尾里任何一处
+   * 抛异常都会让那条链断掉（消息就会永远躺在队列里，用户还以为它会自己发出去）。
+   * 这里每 20 秒试一次；那一轮还在收尾就一直等到它结束。
+   */
+  private armDeferredSendWatch(conversationId: string): void {
+    if (this.deferredWatch.has(conversationId)) return;
+    const timer = setTimeout(() => {
+      this.deferredWatch.delete(conversationId);
+      if (!this.deferredSends.has(conversationId)) return;
+      const waiting = this.deferredSends.get(conversationId)!.length;
+      if (this.runs.has(conversationId) || this.pendingSends.has(conversationId)) {
+        this.log(`[send] ${conversationId} 还有 ${waiting} 条消息在排队：那一轮仍在收尾，继续等`);
+        this.armDeferredSendWatch(conversationId);
+        return;
+      }
+      void this.flushDeferredSends(conversationId).catch(() => undefined);
+    }, DEFERRED_SEND_RETRY_MS);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    this.deferredWatch.set(conversationId, timer);
+  }
+
+  private clearDeferredSendWatch(conversationId: string): void {
+    const timer = this.deferredWatch.get(conversationId);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.deferredWatch.delete(conversationId);
+  }
+
+  private async queueRunningMessage(text: string): Promise<void> {    const run = this.viewedRun;
+    const content = text.trim();    /*
      * 有方案卡片正等着用户拍板时，用户敲进来的这句话**就是答案**（自己想的做法）。
      *
      * 为什么必须在这里拦截：`ask_user_choice` 没返回之前，agent 卡在工具调用里，
@@ -3407,7 +3660,35 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
       if (answered) return;
     }
     if (!run || !run.taskQueue.isAccepting()) {
-      if (content) await this.post({ type: 'toast', tone: 'warning', text: tt('notice.agentFinishing') });
+      /*
+       * 这一轮已经进了收尾（队列不再接受新任务），或者刚刚结束。
+       *
+       * 以前这里只弹一句「Agent 正在收尾，请稍后再次发送」就返回 —— 但界面在发送那一刻
+       * 已经把输入框清空了，用户打的那句话**直接丢掉**（用户 2026-12-12 的报障）。
+       * 现在两种处理，都不丢内容：
+       *  - 运行线程已经没了（`!run`）：这就是普通发送，照发；
+       *  - 还在收尾：记进 `deferredSends`，这一轮结束时自动发出去，并明确告诉用户
+       *    「已记下，不用再发一次」。
+       */
+      if (!run) {
+        await this.send(text);
+        return;
+      }
+      if (!content && !this.pendingAttachments.length && !this.pendingContext) return;
+      const deferred = this.deferredSends.get(run.conversationId) ?? [];
+      deferred.push({
+        content,
+        context: this.pendingContext,
+        attachments: this.pendingAttachments.map((item) => ({ ...item })),
+        at: Date.now(),
+      });
+      this.deferredSends.set(run.conversationId, deferred);
+      this.pendingContext = undefined;
+      this.pendingAttachments = [];
+      await this.post({ type: 'attachments', attachments: [] });
+      this.armDeferredSendWatch(run.conversationId);
+      this.log(`[send] 这一轮正在收尾：消息已排队（${run.conversationId}，共 ${deferred.length} 条），收尾结束后自动发出`);
+      await this.post({ type: 'toast', tone: 'neutral', text: tt('notice.queuedAfterFinish') });
       return;
     }
     if (!content && !this.pendingAttachments.length && !this.pendingContext) return;
@@ -4430,8 +4711,15 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
              * 只能继续解释（看起来就是「确认了也没用」）。
              * 现在每次工具调用都问一次服务层：放行的瞬间，下一个调用就能写。
              */
-            const liveGate = run.syncRequirementId
-              ? this.lanSync?.phaseOf(run.syncRequirementId) ?? planGate
+            /*
+             * 每次工具调用都**按群记录补齐阶段**再判定：甲方的确认可能已经落到群里，
+             * 只是这一轮开始时阶段还没推进。只读 `phaseOf()` 会一直拿着旧值，
+             * 于是出现「已经确认了，还是被拦」。
+             */
+            const liveRequirementId = run.syncRequirementId
+              || (hasTeamChannel ? this.lanSync?.activePhase()?.requirementId : undefined);
+            const liveGate = liveRequirementId
+              ? this.lanSync?.reconcilePhase(liveRequirementId) ?? planGate
               : planGate;
             const blockedByPlanGate = planGateBlockReason(call.function.name, liveGate);
             if (blockedByPlanGate) {
@@ -4582,7 +4870,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
               await this.activateResponse(run, update);
             },
             onDelta: async (delta) => {
-              const response = this.currentActiveResponse(run);
+              const response = await this.ensureActiveResponse(run);
               if (!response) return;
               response.content += delta.content ?? '';
               response.reasoning += delta.reasoning ?? '';
@@ -4614,7 +4902,12 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
               await this.post({ type: 'toast', tone: 'warning', text: tt('agent.commandStalled', { seconds: info.idleSeconds, timeout: info.timeoutSeconds }) });
             },
             onSkillUsed: async (skill) => {
-              const response = this.currentActiveResponse(run);
+              /*
+               * 用 `ensureActiveResponse`：用户刚回答完方案时这一轮被切成两段，
+               * `activeResponseTaskId` 会短暂为空，用 `currentActiveResponse` 会把
+               * 这次技能使用**静默丢掉**（界面看不到它用过哪个技能）。
+               */
+              const response = await this.ensureActiveResponse(run);
               if (!response) return;
               if (!response.usedSkills.some((item) => item.id === skill.id)) response.usedSkills.push(skill);
               await this.storage.updateMessage(conversationId!, response.assistantMessageId, {
@@ -4715,25 +5008,45 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
             .slice(-1)[0] ?? '',
           files: [...new Set(run.globalTools.flatMap((tool) => tool.changedFiles ?? []))].slice(0, 40),
         });
-        // 任务树就是下一轮的「记忆」：运行一结束立刻落库，不能等去抖计时器。
-        await this.flushTaskMemory(conversationId);
+        /*
+         * 先把「这一轮结束」公布出去，再做那些慢的收尾写盘。
+         *
+         * 用户 2026-12-12（贴图）：重载窗口后仍然一直提示「Agent 正在收尾，请稍后再次发送」。
+         * 查下来这条提示的判据是 `taskQueue.isAccepting() === false`，而**运行登记
+         * `runs` 要等到任务记忆落库、项目文档写入之后才删**——那两步是真实文件 IO
+         * （日志里 `[cleanup]` 单次扫描就要 11 秒），一旦变慢或卡住，界面就一直显示
+         * 「收尾中」，用户连一句话都发不出去，只能重载窗口。
+         *
+         * 顺序改成：先删登记（界面立刻恢复成「没在跑」），再写盘；
+         * 写盘本身也加超时上限，绝不能无限期占着发送锁。
+         */
+        const finishingOwnRun = this.runs.get(conversationId) === run;
+        if (finishingOwnRun) this.runs.delete(conversationId);
+        // 任务树就是下一轮的「记忆」：必须落库，但给一个上限。
+        await withDeadline(
+          this.flushTaskMemory(conversationId),
+          RUN_BOOKKEEPING_TIMEOUT_MS,
+          () => this.log(`[send] 任务记忆落库超过 ${Math.round(RUN_BOOKKEEPING_TIMEOUT_MS / 1000)} 秒，已放行发送（记忆会在下次落库时补上）`),
+        );
         /*
          * 项目技术文档：把这一轮**做完的事**由宿主写进去（用户 2026-11-09：「做彻底」）。
          *
          * 只靠模型主动调 `update_project_doc` 不够 —— 它漏记一次，这条记忆就永久缺一块，
          * 而它存在的意义正是「别忘」。宿主手里有确切的事实（任务树节点、改动文件），
          * 不依赖模型自觉。写失败绝不影响收尾：这是附加收益，不是主流程。
+         *
+         * 因此放后台：它要读工作区、写文件，慢的时候会把「能不能发下一条消息」一起拖住。
          */
-        await this.recordRunToProjectDoc(run).catch(() => undefined);
+        void this.recordRunToProjectDoc(run).catch(() => undefined);
         // 语义索引在后台补几批（未配置时直接返回），绝不影响这轮收尾。
         this.scheduleEmbeddingIndex(conversationId);
         /*
-         * 只删**自己那一轮**的登记：收尾是 `await` 之后才跑的，期间同一对话可能
-         * 已经起了新的一轮。无条件 `delete(conversationId)` 会把新轮删掉，
-         * 界面上的运行圆点随即消失、停止按钮失灵（架构评审 ⑨）。
+         * 「收尾期间用户发的消息」不在这里补发。
+         *
+         * 这一段仍然在 `send()` 的 `try` 里，`pendingSends` 还拿着这把锁 —— 此刻
+         * 再 `send()` 会被判成「面板正忙」直接退回。补发放在 `send()` 的 `finally`
+         * 里、锁释放之后（见那里的 `flushDeferredSends`）。
          */
-        const finishingOwnRun = this.runs.get(conversationId) === run;
-        if (finishingOwnRun) this.runs.delete(conversationId);
         /*
          * 这一轮结束了：**立刻把排队中的队友消息交给 agent**。
          *
@@ -4783,7 +5096,85 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     } finally {
       this.pendingSends.delete(sendKey);
       if (startedConversationId) this.startingConversationIds.delete(startedConversationId);
+      /*
+       * 锁放开之后才补发「收尾期间用户发的消息」。
+       *
+       * 必须在这里而不是运行收尾那段：那段仍在本次 `send()` 的 `try` 里，锁还握着，
+       * 立刻补发会被判成「面板正忙」再退回一次 —— 消息还是没发出去。
+       */
+      if (this.deferredSends.has(sendKey)) {
+        void this.flushDeferredSends(sendKey).catch(() => undefined);
+      }
     }
+  }
+
+  /**
+   * 用户在运行中途回答了一条「必须回答才能继续」的问题（方案卡片 / 自己写答案）：
+   * **把当前这条回复切成两段**。
+   *
+   * 用户 2026-12-12：「选中的方案，一直显示在最底下，而不是显示在对话那一刻的对话记录里」。
+   *
+   * 原因不是排序，而是**同一条回复跨越了用户的回答**：`ask_user_choice` 是在一次
+   * 工具调用里挂起等用户拍板的，用户回答后 agent 继续往**同一个** assistant 消息里
+   * 追加内容。那条消息在列表里的位置在回答**之前**，于是后面所有输出都渲染在
+   * 用户回答的上方，而回答气泡被永久钉在最底下。
+   *
+   * 修法和「运行中插入新消息」用的是同一套（`queueRunningMessage` 会为排队任务
+   * 新建一条回复气泡）：把已经写出来的那段收口，后续输出开一条新的、挂在用户回答
+   * 之后的回复气泡。新气泡**懒创建**（第一次真的有输出时才建），避免留下空壳。
+   */
+  private async splitActiveResponse(run: ConversationRun, answerMessageId: string | undefined): Promise<void> {
+    const nodeId = run.activeResponseTaskId;
+    const current = nodeId ? run.responses.get(nodeId) : undefined;
+    if (!nodeId || !current || current.completed) return;
+    // 先收口：已经写出来的正文、工具步骤、用量全部落盘，气泡从「执行中」变成完成态。
+    await this.completeResponse(
+      run,
+      current,
+      'complete',
+      current.content.trim() ? '' : (current.tools.length ? tt('chat.followUpDone') : tt('chat.followUpAdjusted')),
+    );
+    run.activeResponseTaskId = undefined;
+    run.continuation = { nodeId, anchorUserMessageId: answerMessageId ?? current.userMessageId };
+    this.log(`[decision] 已回答方案：当前回复收口，后续输出另起一条（挂在这条回答之后）`);
+  }
+
+  /**
+   * 需要一条「正在写」的回复气泡：没有就按 `run.continuation` 现建一条。
+   *
+   * 懒创建的原因：用户回答之后 agent 有时直接结束（例如选了「不要再做」），
+   * 提前建一条空的回复气泡会留下一个什么都没有的壳。
+   */
+  private async ensureActiveResponse(run: ConversationRun): Promise<ActiveResponseState | undefined> {
+    const current = this.currentActiveResponse(run);
+    if (current && !current.completed) return current;
+    const pending = run.continuation;
+    if (!pending) return undefined;
+    run.continuation = undefined;
+    const assistant = await this.storage.appendMessage(run.conversationId, {
+      role: 'assistant',
+      content: '',
+      status: 'streaming',
+      model: run.settings.model,
+      replyToMessageId: pending.anchorUserMessageId,
+    });
+    const next: ActiveResponseState = {
+      taskId: pending.nodeId,
+      userMessageId: pending.anchorUserMessageId,
+      assistantMessageId: assistant.id,
+      content: '',
+      reasoning: '',
+      tools: [],
+      usedSkills: [],
+      toolStartIndex: run.globalTools.length,
+      activated: true,
+      completed: false,
+    };
+    run.responses.set(pending.nodeId, next);
+    run.activeResponseTaskId = pending.nodeId;
+    // 界面按顺序追加：它落在用户回答那条气泡之后，就是「那一刻」的位置。
+    await this.post({ type: 'messageAdded', conversationId: run.conversationId, message: this.forWebview(assistant), pendingAttachments: [] });
+    return next;
   }
 
   private currentActiveResponse(run: ConversationRun): ActiveResponseState | undefined {
@@ -4856,7 +5247,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     tools: ToolExecution[],
     checkpoint: boolean,
   ): Promise<void> {
-    const response = this.currentActiveResponse(run);
+    const response = await this.ensureActiveResponse(run);
     // 新出现的步骤在这里钉住它的位置：此刻正文刚好写完「这一步要做什么」，
     // 后面几轮正文还会继续增长，所以边界必须现在记，事后算不回来。
     const boundary = response ? response.content.length : 0;
@@ -5495,7 +5886,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
 
   /** 向量请求也走同一套代理策略（直连名单对两者都适用）。 */
   private embeddingFetch(settings: ChatSettings, baseUrl: string): ((input: string, init: RequestInit) => Promise<Response>) | undefined {
-    const proxy = settings.proxy?.trim();
+    const proxy = resolveProxyAddress(settings);
     if (!proxy) return undefined;
     const bypass = (settings.proxyBypassHosts ?? ['api.deepseek.com']).map((item) => item.toLowerCase());
     let host = '';
@@ -5736,7 +6127,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     const fitted = fitMessagesForWebview(webviewMessages);
     const pageMessages = fitted.messages;
     if (fitted.dropped) {
-      this.log(`[webview] 状态推送超预算，只发最近 ${pageMessages.length} 条（略过 ${fitted.dropped} 条更早的）`);
+      this.logView(`[webview] 状态推送超预算，只发最近 ${pageMessages.length} 条（略过 ${fitted.dropped} 条更早的）`);
     }
     const messagesKey = messagesSignatureKey(this.webviewGeneration, conversation?.id ?? '', pageMessages);
     const messagesUnchanged = messagesKey === this.pushedMessagesKey;
@@ -7434,7 +7825,12 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
     const size = typeof args.size === 'string' ? args.size.trim() : undefined;
     if (!prompt) return fail(tt('api.imageEmptyPrompt'));
-    const response = this.currentActiveResponse(run);
+    /*
+     * 用 `ensureActiveResponse`：刚回答完方案时这一轮被切成两段，
+     * `activeResponseTaskId` 短暂为空 —— 那时出图会被误判成「没有可挂的消息」而失败。
+     * 这次工具调用本来就要产生步骤，建一条新气泡是正确行为。
+     */
+    const response = await this.ensureActiveResponse(run);
     if (!response) return fail(tt('tool.generateImage.noMessage'));
     const startedAt = Date.now();
     try {
@@ -8035,6 +8431,15 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
       this.callbacks.log?.(line);
     } catch {
       // 记日志失败绝不能影响界面
+    }
+  }
+
+  /** 界面生命周期日志：走 info 级别，保证默认日志级别下也留下痕迹。 */
+  private logView(line: string): void {
+    try {
+      (this.callbacks.logView ?? this.callbacks.log)?.(line);
+    } catch {
+      // 同上
     }
   }
 
@@ -9022,12 +9427,17 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
       ? [text, '', '用户同时附上了这些内容（用来回答上面的问题）：', ...manifest].filter(Boolean).join('\n')
       : text;
     // 用户这句话本身也要成为一条气泡（不能让「我的回答」只在工具结果里出现）。
-    await this.recordDecisionAnswer(conversationId, {
+    const answerMessageId = await this.recordDecisionAnswer(conversationId, {
       content: text || tt('notice.processAttachments'),
       context,
       attachments,
       answer,
     });
+    // 回答之后的输出另起一条回复气泡，挂在这次回答之后（见 `splitActiveResponse`）。
+    const run = this.runs.get(conversationId);
+    if (run && run.runId === pending.runId) {
+      await this.splitActiveResponse(run, answerMessageId);
+    }
     void this.post({ type: 'decisionResolved', requestId: pending.request.requestId });
     pending.resolve(-1, answer);
     return true;
@@ -9047,7 +9457,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
   private async recordDecisionAnswer(
     conversationId: string,
     entry: { content: string; context?: MessageContext; attachments: MessageContext[]; answer: string },
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     try {
       const message = await this.storage.appendMessage(conversationId, {
         role: 'user',
@@ -9060,8 +9470,10 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
       });
       await this.post({ type: 'messageAdded', conversationId, message: this.forWebview(message), pendingAttachments: [] });
       this.callbacks.onHistoryChanged();
+      return message.id;
     } catch {
       // 落库失败不影响这次回答：答案正文里已经带着同样的信息。
+      return undefined;
     }
   }
 
@@ -9334,6 +9746,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     // 收尾清单的复选框剥离。同样必须在 chat.js 之前加载：
     // chat.js 渲染有序列表时要读 HWChatFollowUpFormat，读不到就原样显示 `[ ]`。
     const followUpFormatScript = mediaUri(webview, this.extensionUri, 'follow-up-format.js');
+  const followUpSectionScript = mediaUri(webview, this.extensionUri, 'follow-up-section.js');
     // 正文里文件引用的识别与解析。同样必须在 chat.js 之前加载：
     // chat.js 渲染行内文本时要读 HWChatFileRef，读不到就退回「路径原样显示」。
     const fileRefScript = mediaUri(webview, this.extensionUri, 'file-reference.js');
@@ -9573,6 +9986,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
   <script nonce="${scriptNonce}" src="${secretScanScript}"></script>
   <script nonce="${scriptNonce}" src="${toastTimingScript}"></script>
   <script nonce="${scriptNonce}" src="${followUpFormatScript}"></script>
+  <script nonce="${scriptNonce}" src="${followUpSectionScript}"></script>
   <script nonce="${scriptNonce}" src="${fileRefScript}"></script>
   <script nonce="${scriptNonce}" src="${inlineAppendScript}"></script>
   <script nonce="${scriptNonce}" src="${streamRepairScript}"></script>
@@ -9838,6 +10252,48 @@ function escapeHtml(value: string): string {
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
+}
+
+/**
+ * 「生成界面 HTML 自己失败」时的兜底页。
+ *
+ * 要求：**完全自包含** —— 内联样式、不引用 `media/` 里任何文件、不跑脚本。
+ * 因为失败的可能原因之一就是资源 URI 算不出来；再依赖外部文件就等于再失败一次。
+ * 目标是「白屏在物理上不可能」：至少让用户看到发生了什么、下一步该做什么。
+ */
+export function emergencyHtml(detail: string): string {
+  const text = escapeHtml(detail.slice(0, 4_000));
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>HWChat</title>
+  <style>
+    html, body { margin: 0; height: 100%; }
+    body {
+      display: flex; align-items: center; justify-content: center;
+      font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
+      background: #1f1f23; color: #e8e8ea; padding: 24px; box-sizing: border-box;
+    }
+    .card { max-width: 560px; }
+    h1 { font-size: 15px; margin: 0 0 8px; }
+    p { margin: 6px 0; color: #b9b9c0; }
+    pre {
+      margin: 10px 0 0; padding: 10px; max-height: 40vh; overflow: auto;
+      background: #16161a; border: 1px solid #2e2e35; border-radius: 6px;
+      font-size: 12px; color: #d8d8dd; white-space: pre-wrap; word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>HWChat 界面没能生成</h1>
+    <p>扩展在生成界面内容时出错了，已把完整错误写进 HWChat 输出面板。</p>
+    <p>先运行命令 <b>HWChat: 重新加载界面</b>；仍不行就 <b>Developer: Reload Window</b>。</p>
+    <pre>${text}</pre>
+  </div>
+</body>
+</html>`;
 }
 
 function addUsage(total: UsageInfo | undefined, current: UsageInfo | undefined): UsageInfo | undefined {

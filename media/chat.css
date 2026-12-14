@@ -1692,7 +1692,7 @@ body.team-task #composer::after {
   opacity: .68;
 }
 
-/* �Ŷ���������������յ����ĳ�״̬������Ŀ + ������ + ֹͣ�� */
+/* �Ŷ���������������յ���ĳ�״̬������Ŀ + ������ + ֹͣ�� */
 body.team-task #composer { display: none !important; }
 .team-task-bar[hidden] { display: none !important; }
 .team-task-bar {
@@ -1719,3 +1719,34 @@ body.team-task #composer { display: none !important; }
   cursor: default;
   opacity: .8;
 }
+
+/*
+ * 「需要你做的」—— 固定在消息末尾的一张卡（见 chat.js 的 pinFollowUpSection）。
+ *
+ * 用户两次反馈都指向同一件事：这一节是**结论**，不能夹在长篇叙述中间，
+ * 也不能让后面还有一整屏内容。所以它被搬到末尾，用一条边线与卡片底色区分开；
+ * 这一轮还没结束时标题写明「阶段性结论 · 本轮仍在执行」。
+ */
+.message-follow-up {
+  margin: 14px 0 2px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-left: 3px solid color-mix(in srgb, var(--accent, #4a9eff) 70%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+}
+.message-follow-up-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.message-follow-up.is-provisional { border-left-style: dashed; }
+.message-follow-up.is-provisional > .message-follow-up-body { opacity: .85; }
+.message-follow-up > .message-follow-up-body > .message-narration:first-child > h1:first-child,
+.message-follow-up > .message-follow-up-body > .message-narration:first-child > h2:first-child,
+.message-follow-up > .message-follow-up-body > .message-narration:first-child > h3:first-child,
+.message-follow-up > .message-follow-up-body > h1:first-child,
+.message-follow-up > .message-follow-up-body > h2:first-child,
+.message-follow-up > .message-follow-up-body > h3:first-child { margin-top: 0; }

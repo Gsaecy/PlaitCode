@@ -87,6 +87,20 @@
       }
       return { info, code: code.join('\n'), nextIndex: index < list.length ? index + 1 : list.length };
     },
+    collectFenceTail: (lines, startIndex, info) => {
+      const list = Array.isArray(lines) ? lines : [];
+      const code = [];
+      let index = startIndex + 1;
+      while (index < list.length && !/^\s*`{3,}\s*$/.test(String(list[index] == null ? '' : list[index]))) {
+        code.push(String(list[index] == null ? '' : list[index]));
+        index += 1;
+      }
+      return { info, code: code.join('\n'), nextIndex: index < list.length ? index + 1 : list.length };
+    },
+    fenceInListItem: (line) => {
+      const match = String(line == null ? '' : line).match(/^\s*(?:[-*+]|\d{1,3}[.)])\s+(`{3,}[\s\S]*)$/);
+      return match ? match[1].trim().slice(3).trim() : null;
+    },
     dedentCode: (text) => String(text == null ? '' : text),
   };
 
@@ -180,6 +194,11 @@
    * 退化策略：模块没加载成功时原样显示，行为与改动前一致。
    */
   const followUpFormat = globalThis.HWChatFollowUpFormat || null;
+  /**
+   * 「需要你做的」这一节的识别。没有它时退化成「不识别」——界面照旧把整段当正文，
+   * 功能少一块但不会崩。
+   */
+  const followUpSection = globalThis.HWChatFollowUpSection || null;
 
   /**
    * 造一个图标节点。
@@ -2062,6 +2081,12 @@
 
     const tailText = content.slice(flow.tailStart).trim();
     if (!tailText) return false;
+    /*
+     * 这一段里有被收起的「阶段性结论」：不能再往最后一个块里原地追加 ——
+     * 那个块已经被移进折叠容器，追加进去等于把新写的内容也藏起来。
+     * 整条重画一次（会重新切分），代价只落在「已经出现结论」的那几帧上。
+     */
+    if (flow.tail.node?.querySelector?.('.message-follow-up')) return false;
     const tailNode = flow.tail.node;
     const lastBlock = flow.tail.blocks[flow.tail.blocks.length - 1];
     if (!lastBlock || !lastBlock.node.isConnected) return false;
@@ -3240,6 +3265,15 @@
     if (message.usedSkills?.length) body.append(renderSkillUsage(message.usedSkills));
     if (message.reasoning) body.append(renderReasoning(message.reasoning, message.status === 'streaming'));
     const flow = appendMessageFlow(body, view);
+    /*
+     * 「需要你做的」收进末尾的卡片（见 `pinFollowUpSection`）。
+     *
+     * 只在助手消息上做：用户自己写的待办不该被搬位置。流式时标注「阶段性结论」，
+     * 这一轮结束后换成正常标题 —— 位置始终在末尾，不会夹在长篇叙述中间。
+     */
+    if (message.role !== 'user') {
+      pinFollowUpSection(body, message.status === 'streaming' || message.status === 'queued');
+    }
     // 用户消息太长就折叠：只留开头几行 + 渐隐 + 「展开全文」。
     if (message.role === 'user' && flow?.tail?.node) attachUserMessageClamp(flow.tail.node, view);
     // 每条用户消息都带执行状态徽标（还没执行 / 执行中 / 已执行 / 已跳过）。
@@ -3537,6 +3571,82 @@
     const blocks = appendRichText(content, text, streaming);
     markUnderstandingBlock(blocks);
     return { node: content, blocks, text };
+  }
+
+  /**
+   * 把「需要你做的」这一节**挪到这条消息的末尾**，做成一张独立的卡。
+   *
+   * 用户 2026-12-12（两次贴图）：
+   *  - 「这个本应该是 agent 执行完后的结论和建议的模块，出现后，任务还在执行」；
+   *  - 「你需要做的模块下面还有一大堆内容，看得人脑阔疼」。
+   *
+   * 两句话指的都是同一件事：这一节是**结论**，必须收在末尾，不能夹在长篇叙述中间。
+   * 之前只在流式时折叠，结束后又展开回原位 —— 读起来仍然是「结论之后还有一整屏」。
+   *
+   * 做法：找到标题所在的块，把它和它下面直到下一个标题之间的块整体搬进一张卡片，
+   * 追加到 `body` 末尾。正文其余部分**顺序与内容都不变**。
+   *
+   * 为什么按 DOM 块搬而不重新排版文本：流式输出是追加渲染的，重排会让「后面新写的
+   * 段落」落进卡片里；按块搬只影响已经画出来的节点，追加安全。
+   */
+  function pinFollowUpSection(body, running) {
+    if (!followUpSection) return false;
+    const containers = [...body.querySelectorAll('.message-content')]
+      .filter((node) => !node.closest('.message-follow-up'));
+    if (!containers.length) return false;
+    let source = null;
+    let startIndex = 0;
+    for (const container of containers) {
+      const children = [...container.children];
+      const index = children.findIndex((node) => {
+        if (!/^H[1-6]$/.test(node.tagName || '')) return false;
+        return followUpSection.isFollowUpTitle(node.textContent || '');
+      });
+      // 模型有时不加 `#`，直接写成一行 `**需要你做的**`
+      const fallback = index >= 0 ? index : children.findIndex((node) => {
+        if ((node.tagName || '') !== 'P') return false;
+        const value = (node.textContent || '').trim();
+        return value.length <= 40 && followUpSection.isFollowUpTitle(value);
+      });
+      if (fallback >= 0) {
+        source = container;
+        startIndex = fallback;
+        break;
+      }
+    }
+    if (!source) return false;
+    const children = [...source.children];
+    let endIndex = children.length;
+    for (let index = startIndex + 1; index < children.length; index += 1) {
+      if (/^H[1-6]$/.test(children[index].tagName || '')) { endIndex = index; break; }
+    }
+    const moving = children.slice(startIndex, endIndex);
+    if (!moving.length) return false;
+    const card = document.createElement('section');
+    card.className = `message-follow-up${running ? ' is-provisional' : ''}`;
+    const heading = document.createElement('div');
+    heading.className = 'message-follow-up-label';
+    /*
+     * 原文的标题行不重复保留：卡片自己给标题，否则会显示两遍「需要你做的」。
+     * 原标题里的括号说明（例如「（共 3 步）」）接在卡片标题后面保留下来。
+     */
+    const original = (moving[0].textContent || '').trim();
+    /*
+     * 先用模块里的 `normalizeTitle` 去掉 `#`、表情（🔔）、加粗符号，再摘掉标题本身，
+     * 剩下的才是括号说明。早先自己写正则时漏了表情，`🔔 需要你做的` 摘不干净，
+     * 结果卡片的标签变成「需要你做的 🔔 需要你做的」—— 看起来就是标题重复。
+     */
+    const extra = followUpSection.normalizeTitle(original)
+      .replace(/^(?:需要你做的|需要你执行|你要做的|what you (?:need|have) to do)\s*/i, '')
+      .trim();
+    heading.textContent = `${running ? t('chat.followUpProvisional') : t('chat.followUpFinal')}${extra ? ` ${extra}` : ''}`;
+    moving.shift();
+    const inner = document.createElement('div');
+    inner.className = 'message-follow-up-body';
+    card.append(heading, inner);
+    body.append(card);
+    for (const node of moving) inner.append(node);
+    return true;
   }
 
   /**
@@ -4100,7 +4210,7 @@
     while (index < lines.length) {
       const line = lines[index] || '';
       // 围栏代码块。流式输出时结束围栏可能还没到，先按代码块渲染，避免整段闪成正文。
-      const block = codeMeta.collectFenceBlock(lines, index);
+      const block = codeMeta.collectFenceBlock(lines, index, { allowUnterminated: streaming });
       if (block) {
         flushParagraph();
         const startLine = index;
@@ -4165,7 +4275,7 @@
         continue;
       }
       // 列表：层级由 appendList 按缩进算，正文里不再叠加第二套缩进规则
-      if (isListLine(line)) { flushParagraph(); const startLine = index; const list = appendList(container, lines, index); index = list.nextIndex; push(list.node, startLine); continue; }
+      if (isListLine(line)) { flushParagraph(); const startLine = index; const list = appendList(container, lines, index, streaming); index = list.nextIndex; push(list.node, startLine); continue; }
       if (!paragraph.length) paragraphLine = index;
       paragraph.push(line);
       index += 1;
@@ -4269,7 +4379,7 @@
    * 列表：按缩进算出层级，缩进变深就往下挂一层。
    * 有序 / 无序在同一层级切换时另起一个列表，序号从原文写的数字开始。
    */
-  function appendList(container, lines, start) {
+  function appendList(container, lines, start, streaming = false) {
     const items = [];
     let index = start;
     while (index < lines.length) {
@@ -4281,10 +4391,32 @@
         break;
       }
       const match = line.match(/^(\s*)([-*+]|\d{1,3}[.)])\s+([\s\S]*)$/);
+      /*
+       * 围栏直接写在列表标记后面：`- ```powershell loc=local tool=powershell`。
+       *
+       * 用户 2026-12-12 贴图：这种写法下整行匹配不到围栏（前面有 `- `），会被当成普通
+       * 列表项文字（反引号原样显示），而**后面的结束围栏**反而被当成围栏开头，
+       * 把「预期 / 第 2 步」整段吞进一个 `code` 块里。
+       * 提示词已经要求「围栏单独一行」，但模型会这么写，渲染层必须兜住。
+       */
+      const inlineFence = match ? codeMeta.fenceInListItem(line) : null;
+      if (match && inlineFence !== null) {
+        const opened = codeMeta.collectFenceTail(lines, index, inlineFence, { allowUnterminated: streaming });
+        if (!opened) break;
+        items.push({
+          indent: match[1].replace(/\t/g, '    ').length,
+          ordered: /\d/.test(match[2]),
+          startNumber: Number.parseInt(match[2], 10) || 1,
+          text: `\n\u0000${0}\u0000\n`,
+          blocks: [{ code: opened.code, info: opened.info }],
+        });
+        index = opened.nextIndex;
+        continue;
+      }
       if (!match) {
         // 缩进的围栏（列表里的代码块）单独收成代码块，避免被当成普通续行拼进正文。
         // 只认缩进的：顶格围栏属于列表结束，交给外层 appendRichText 渲染。
-        const nested = items.length && /^\s/.test(line) ? codeMeta.collectFenceBlock(lines, index) : null;
+        const nested = items.length && /^\s/.test(line) ? codeMeta.collectFenceBlock(lines, index, { allowUnterminated: streaming }) : null;
         if (nested) {
           const item = items[items.length - 1];
           item.blocks.push({ code: nested.code, info: nested.info });

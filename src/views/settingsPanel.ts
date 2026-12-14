@@ -587,6 +587,8 @@ export class SettingsPanel implements vscode.Disposable {
             <label class="setting-row"><span><strong>${t(lang, 'settings.imageModel.label')}</strong><small>${t(lang, 'settings.imageModel.hint')}</small></span><span class="inline-control"><input id="profileImageModel" class="control mono" type="text" spellcheck="false" maxlength="120" placeholder="gpt-image-1"><button id="testImageButton" type="button">${t(lang, 'settings.imageModel.test')}</button></span></label>
             <label class="setting-row setting-row-stack"><span><strong>${t(lang, 'settings.headers.label')}</strong><small>${t(lang, 'settings.headers.hint')}</small></span><textarea id="requestHeaders" class="control mono" rows="4" spellcheck="false"></textarea></label>
             <label class="setting-row"><span><strong>${t(lang, 'settings.timeout.label')}</strong><small>${t(lang, 'settings.timeout.hint')}</small></span><span class="stepper"><input id="requestTimeoutSeconds" type="number" min="10" max="900"><span>${t(lang, 'common.seconds')}</span></span></label>
+            <label class="setting-row"><span><strong>${t(lang, 'settings.extraRoots.label')}</strong><small>${t(lang, 'settings.extraRoots.hint')}</small></span><textarea id="extraRoots" class="control mono" rows="3" spellcheck="false" placeholder="C:\\Users\\me\\ssh-key-launcher"></textarea></label>
+            <label class="setting-row"><span><strong>${t(lang, 'settings.proxyEnabled.label')}</strong><small>${t(lang, 'settings.proxyEnabled.hint')}</small></span><span class="inline-control"><input id="proxyEnabled" type="checkbox"><span>${t(lang, 'settings.proxyEnabled.on')}</span></span></label>
             <label class="setting-row"><span><strong>${t(lang, 'settings.proxy.label')}</strong><small>${t(lang, 'settings.proxy.hint')}</small></span><input id="proxy" class="control mono" type="text" spellcheck="false" placeholder="http://127.0.0.1:8080"></label>
             <label class="setting-row"><span><strong>${t(lang, 'settings.proxyBypassHosts.label')}</strong><small>${t(lang, 'settings.proxyBypassHosts.hint')}</small></span><input id="proxyBypassHosts" class="control mono" type="text" spellcheck="false" placeholder="api.deepseek.com"></label>
             <label class="setting-row"><span><strong>${t(lang, 'settings.embeddingProfile.label')}</strong><small>${t(lang, 'settings.embeddingProfile.hint')}</small></span><select id="embeddingProfileId" class="control"></select></label>
@@ -765,21 +767,28 @@ function validateSettings(values: Partial<ChatSettings>): Partial<ChatSettings> 
   if (values.permissionPreset !== undefined && !['askAll', 'review', 'autopilot', 'full'].includes(values.permissionPreset)) {
     throw new Error(tt('error.presetInvalid'));
   }
+  if (values.proxyEnabled !== undefined) result.proxyEnabled = values.proxyEnabled === true;
   /*
    * 代理写错会让**所有**请求都失败，所以在保存时就拦下来，并明确说清不支持 socks://。
    * 空字符串是合法的（= 直连），不要当成错误。
+   *
+   * 代理关掉时**仍然校验但只保留地址**：用户可能先把开关关掉、留着地址以后再开，
+   * 这时地址栏是禁用的（改不了），不该因为一个当前不生效的地址挡住整份设置保存。
    */
   if (values.proxy !== undefined) {
     const raw = String(values.proxy ?? '').trim();
+    const enabled = values.proxyEnabled === undefined ? true : values.proxyEnabled === true;
     if (raw) {
-      if (/^socks/i.test(raw)) throw new Error(tt('error.proxySocks'));
-      let parsed: URL;
-      try {
-        parsed = new URL(raw);
-      } catch {
-        throw new Error(tt('error.proxyInvalid'));
+      if (enabled) {
+        if (/^socks/i.test(raw)) throw new Error(tt('error.proxySocks'));
+        let parsed: URL;
+        try {
+          parsed = new URL(raw);
+        } catch {
+          throw new Error(tt('error.proxyInvalid'));
+        }
+        if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error(tt('error.proxyInvalid'));
       }
-      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error(tt('error.proxyInvalid'));
       result.proxy = raw;
     } else {
       result.proxy = '';

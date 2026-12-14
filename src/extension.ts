@@ -139,6 +139,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       openSettings: () => void settingsPanel.open(),
       ensurePrivacyConsent: () => ensurePrivacyConsent(context),
       log: (line) => output.debug(line),
+      /*
+       * 界面生命周期日志走 **info**。
+       *
+       * 0.4.39 起 `ChatPanel` 用 `logView()` 写白屏相关的关键行，但这里当时只接了
+       * `log`（debug）—— 于是那些行仍然被默认日志级别丢掉，日志里一条 `[webview]` 都没有，
+       * 「升到 info」等于没做（正是用户提醒过的「假修复」）。这一行就是那处接线。
+       */
+      logView: (line) => output.info(line),
     },
   );
   // 后台真实扫描：不 await，不挡激活，也不挡面板第一次渲染。
@@ -490,7 +498,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     output.error(error instanceof Error ? error.message : String(error));
   }), 20_000).unref?.();
 
-  output.info('HWChat activated.');
+  /*
+   * 带上版本号。
+   *
+   * 排查「修了怎么还是老样子」时，第一件事就是确认**跑的是不是新版本**：用户点了
+   * 「安装 VSIX」但 VS Code 没换掉旧目录时，日志和界面都不会有任何提示。
+   * 这一行让人一眼看出实际生效的是哪一版。
+   */
+  const version = String((vscode.extensions.getExtension('honor-world.hwchat')?.packageJSON as { version?: unknown } | undefined)?.version ?? '?');
+  output.info(`HWChat activated. v${version}`);
 }
 
 /** 与设置页一致的体积格式（KB/MB），只用于提示文案。 */

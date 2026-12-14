@@ -477,6 +477,19 @@ export interface ChatSettings {
   requestHeaders: Record<string, string>;
   requestTimeoutSeconds: number;
   /**
+   * 工作区之外的**额外可访问目录**（默认空 = 只能在工作区内操作）。
+   *
+   * 为什么需要它（用户 2026-12-12 的真实卡点）：agent 要读写
+   * `C:\Users\<user>\ssh-key-launcher\usbkey-watcher.ps1` —— 这类开机脚本、系统配置、
+   * 家目录下的工具目录本来就不该被搬进仓库，而路径隔离会直接拒掉：
+   * 「路径必须位于当前 VS Code 工作区内」。用户只能把整个目录加进工作区，
+   * 那会把无关文件塞进每个对话的上下文。
+   *
+   * 语义：这些目录与工作区根**同等对待**（读、写、命令 cwd、搜索）。默认空，
+   * 必须由用户显式填写绝对路径；扩展不会自动推断、也不会读取环境变量。
+   */
+  extraRoots?: string[];
+  /**
    * 出网代理（`http://host:port`，留空 = 直连）。
    *
    * 必须由用户显式填写：Node 的 `fetch` 不会使用 `HTTPS_PROXY` 环境变量，VS Code 的
@@ -487,6 +500,14 @@ export interface ChatSettings {
    * 可用（直连）的请求弄坏。
    */
   proxy: string;
+  /**
+   * 是否启用代理（总开关）。
+   *
+   * 读出时若配置里没有这一项，会按「填了地址就算启用」补一个值（见 `readSettings`），
+   * 保证老配置升级后行为不变。真正决定走不走代理的是
+   * `resolveProxyAddress()`（`src/providers/proxyFetch.ts`）。
+   */
+  proxyEnabled?: boolean;
   /**
    * 走代理时要**直连**的主机（后缀匹配，逗号分隔也可以写多行）。
    *

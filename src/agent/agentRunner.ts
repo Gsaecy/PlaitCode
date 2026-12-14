@@ -70,15 +70,54 @@ export { MAX_TOOL_CALLS_PER_RUN } from '../core/agentLimits';
 /** 连续多少次「完全相同的工具调用」就判定为死循环。 */
 export const MAX_IDENTICAL_TOOL_CALLS = 3;
 /**
+ * 「等待型命令」的重复上限。
+ *
+ * 用户 2026-12-12（实贴）：
+ *
+ *     检测到连续 3 次完全相同的工具调用（run_command），已停止自动重试以避免死循环
+ *
+ * 而那三次是 `Start-Sleep 60; Get-Content …dism.log -Tail 20` —— **在等 DISM 跑完**，
+ * 输出当然一模一样（进度还没打印下一条）。等待不是死循环：把它掐掉的结果是任务中断、
+ * 一个字结论都没有，用户只能自己接手。
+ *
+ * 所以等待型命令（显式 sleep / timeout / 读还在写的日志）用更高的上限：既允许等，
+ * 又不至于让一条永不结束的命令把整轮拖死。
+ */
+export const WAIT_REPEAT_LIMIT = 30;
+
+/**
+ * 这个调用是不是「在等」而不是「在打转」。
+ *
+ * 判据只看参数里的命令文本：显式睡眠、`timeout /t`、或读日志尾部（`-Tail` / `| tail`）。
+ * 这类重复的语义是「等一会儿再看」，与「同一条命令原地重试」完全不同。
+ */
+export function isWaitCommand(call: { function: { name?: string; arguments?: string } }): boolean {
+  if (call.function.name !== 'run_command') return false;
+  let command = '';
+  try {
+    command = String((JSON.parse(call.function.arguments || '{}') as { command?: unknown }).command ?? '');
+  } catch {
+    command = String(call.function.arguments ?? '');
+  }
+  if (!command) return false;
+  return /\bStart-Sleep\b|\bsleep\s+\d|\btimeout\s+\/[tT]\b|-Tail\s+\d|\|\s*tail\b/i.test(command);
+}
+
+/**
  * 幂等的「读」类工具：同样的参数第二次拿到同样的结果，就已经证明「再读也不会有新信息」。
  *
  * 2026-11-26 实测：287 步里 267 次 `read_file`，全在同一个 145.9 KB 文件上按窗口来回读。
  * 读文件不产生副作用，第二次重复拿到的字节完全一样 —— 没必要等到第三次才拦。
  */
 const IDEMPOTENT_READ_TOOLS = new Set(['read_file', 'list_directory', 'list_files', 'get_diagnostics', 'search_files']);
-/** 这些工具连续几次拿到逐字节相同的结果就判为「已证明跑不出新东西」。 */
+/** 这个调用连续几次拿到逐字节相同的结果就判为「已证明跑不出新东西」。 */
 function futileThresholdFor(toolName: string): number {
   return IDEMPOTENT_READ_TOOLS.has(toolName) ? 2 : MAX_IDENTICAL_TOOL_CALLS;
+}
+
+/** 这个调用的「相邻重复」上限：等待型命令允许等更久。 */
+function repeatLimitFor(call: { function: { name?: string; arguments?: string } }): number {
+  return isWaitCommand(call) ? WAIT_REPEAT_LIMIT : MAX_IDENTICAL_TOOL_CALLS;
 }
 /** 连续多少轮「所有工具都失败」就停下，不再让模型空转。 */
 export const MAX_FAILED_ROUNDS_WITHOUT_PROGRESS = 3;
@@ -100,13 +139,13 @@ export const MAX_TODO_NUDGES = 3;
 
 function stopNoticeFor(
   reason: AgentStopReason,
-  context: { maxSteps: number; loopToolName: string },
+  context: { maxSteps: number; loopToolName: string; repeats?: number },
 ): string {
   switch (reason) {
     case 'stepLimit':
       return tt('agent.stepLimit', { steps: context.maxSteps });
     case 'loopDetected':
-      return tt('agent.loopDetected', { count: MAX_IDENTICAL_TOOL_CALLS, tool: context.loopToolName || 'unknown_tool' });
+      return tt('agent.loopDetected', { count: context.repeats ?? MAX_IDENTICAL_TOOL_CALLS, tool: context.loopToolName || 'unknown_tool' });
     case 'stalled':
       return tt('agent.stalled', {
         count: MAX_IDENTICAL_TOOL_CALLS,
@@ -151,7 +190,7 @@ export class ToolLoopGuard {
       this.lastSignature = signature;
       this.repeatCount = 1;
     }
-    return { blocked: this.repeatCount >= MAX_IDENTICAL_TOOL_CALLS, count: this.repeatCount, tool: call.function.name };
+    return { blocked: this.repeatCount >= repeatLimitFor(call), count: this.repeatCount, tool: call.function.name };
   }
 
   /**
@@ -161,7 +200,10 @@ export class ToolLoopGuard {
    */
   futile(call: ToolCall): boolean {
     const entry = this.outputs.get(callSignature(call));
-    return Boolean(entry && entry.same >= futileThresholdFor(call.function.name));
+    if (!entry) return false;
+    // 等待型命令允许「输出暂时一模一样」更多次：那通常是进度条还没刷新下一条。
+    const threshold = isWaitCommand(call) ? WAIT_REPEAT_LIMIT : futileThresholdFor(call.function.name);
+    return entry.same >= threshold;
   }
 
   /** 记录一次真实执行的结果，供 `futile()` 判定。 */
@@ -307,6 +349,8 @@ export class AgentRunner {
     let stopReason: AgentStopReason = 'complete';
     let stopNotice = '';
     let loopToolName = '';
+    /** 触发死循环守卫时那条调用已经重复了多少次（提示文案要用真实次数）。 */
+    let repeats = 0;
 
     /** 因「队列里还有消息」而追加的预算次数上限：防御模型无限调用工具导致的死循环。 */
     const MAX_BUDGET_EXTENSIONS = 10;
@@ -538,6 +582,7 @@ export class AgentRunner {
         const repeat = loopGuard.observe(call);
         if (repeat.blocked) {
           loopToolName = repeat.tool;
+          repeats = repeat.count;
           stopReason = 'loopDetected';
           stopAfterRound = true;
           await this.recordSkippedCall(call, executions, requestMessages, options, 'agent.loopSkipped', repeat.count);
@@ -774,7 +819,45 @@ export class AgentRunner {
     if (stopReason === 'complete' && step >= maxSteps) {
       stopReason = 'stepLimit';
     }
-    stopNotice = stopNoticeFor(stopReason, { maxSteps, loopToolName });
+    /*
+     * 被迫停下时，**必须给出结论**。
+     *
+     * 用户 2026-12-12：「而且结论也没有」。触发死循环/停滞守卫时，模型是被打断的，
+     * 它还没写总结；只补一句「已停止自动重试」等于把一堆半成品丢给用户。
+     *
+     * 所以在收尾前多问一次：**禁用工具**，只要它用现有信息写结论（做了什么、卡在哪、
+     * 下一步要谁做什么）。失败也不影响主流程（内容已经在 `content` 里）。
+     */
+    if (stopReason !== 'complete' && !options.signal.aborted) {
+      try {
+        const conclude = await this.client.streamChat(options.settings, [
+          ...requestMessages,
+          {
+            role: 'user',
+            content: [
+              '不要再调用任何工具（工具已禁用）。',
+              '用中文写结论，三段，简短：',
+              '1) 已经完成了什么（带证据：命令结果、文件、数字）；',
+              '2) 现在卡在哪（原因，不要猜）；',
+              '3) 下一步需要用户做什么（一条一条列，能直接照做）。',
+              '已经有足够信息，不要再说「我将要继续」。',
+            ].join('\n'),
+          },
+        ], {
+          signal: options.signal,
+          tools: [],
+          onDelta: async (delta) => {
+            if (!delta.content) return;
+            content += delta.content;
+            await options.callbacks.onDelta({ content: delta.content, usage: delta.usage });
+          },
+        });
+        usage = addUsage(usage, conclude.usage);
+      } catch {
+        // 结论这一轮失败不该再抛：用户至少还能看到已经写出来的部分与下面的停止说明。
+      }
+    }
+    stopNotice = stopNoticeFor(stopReason, { maxSteps, loopToolName, repeats });
     if (stopNotice) {
       content += stopNotice;
       await options.callbacks.onDelta({ content: stopNotice });

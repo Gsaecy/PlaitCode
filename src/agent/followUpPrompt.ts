@@ -23,8 +23,28 @@ export const FOLLOW_UP_PROMPT = [
    * 缩进两格的子项在面板里会排在这条下面，命令行用缩进的围栏块，复制按钮照常出现。
    */
   'Under each item, indent two spaces and put the concrete details there instead of in the prose above: `  - **位置**：<exact absolute path, window, or URL>` and, when the user must run something, an indented fenced command block (```bash / ```powershell with `loc=` and `tool=`), then `  - **预期**：<what they should see when it worked>`.',
+  /*
+   * 围栏必须**单独一行**，绝不能跟在 `- ` 或 `1. ` 后面。
+   *
+   * 真实事故（用户 2026-12-12 贴图）：模型写成 `- ```powershell loc=local tool=powershell`，
+   * 那一行的围栏标记被当成正文（反引号原样显示），而**后面的结束围栏**反而被当成开头，
+   * 把后面整段「预期 / 第 2 步」吞进一个 code 块里。
+   * 渲染层已经兜住了这种写法，但提示词也要写清楚，别让它继续这么产出。
+   */
+  'A fence marker must be on its own line: indent it two spaces under the item (`  ```powershell`) and put the command on the following lines. Never place a fence marker after a list marker such as `- ` or `1. ` — the panel then renders the backticks as text and the closing fence swallows the rest of the section.',
   // 一处一处写清楚，不要用「见上文」「同上」把用户推回去翻。
   'Never write "see above", "as shown earlier", or "the file mentioned before" — repeat the exact path or command inside the item that needs it.',
   // 没有待办就不要硬写一节，避免空壳清单。
   'Skip the section entirely when there is nothing for the user to do.',
+  /*
+   * 位置是硬要求：这一节只能是**这一轮的最后一块**。
+   *
+   * 用户 2026-12-12（贴图）：「这个本应该是执行完后的结论和建议的模块，出现后，
+   * 任务还在执行…而且继续执行很久」。模型把它写在一轮中间，然后接着调工具、
+   * 写新段落 —— 读起来就是「任务已结束」，而实际还在跑。
+   * 渲染层已经把进行中的这一节收起来了（见 media/follow-up-section.js），
+   * 但提示词也必须写清楚，别让它继续在中间产出。
+   */
+  'Write that section only in the final message of the turn, after every tool call has finished and you have nothing left to execute. Never write it between steps or before you are done working: it is a conclusion, and readers take it as "the task is over".',
+  'If you still have steps to run, keep working instead of writing that section — resolve the remaining items first, then close with it.',
 ].join(' ');

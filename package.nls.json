@@ -91,6 +91,8 @@
   "command.emptyTrash": "Empty the recycle bin (permanent)",
   "command.diagnoseNetwork": "Test endpoint connectivity (DNS / TCP / TLS / HTTP)",
   "config.proxy": "HTTP proxy for API requests, e.g. http://127.0.0.1:8080. Leave empty for a direct connection. Node's fetch ignores HTTPS_PROXY and VS Code's http.proxy does not cover extensions, so this is the only way to route PlaitCode through a proxy. socks:// is not supported — use the proxy's HTTP port.",
+  "config.proxyEnabled": "Use the HTTP proxy. Off means every request goes direct even if a proxy address is filled in; turn it back on to reuse the same address.",
+  "config.extraRoots": "Folders outside the workspace the agent may also read and write, one absolute path per entry (for example C:\\\\Users\\\\me\\\\ssh-key-launcher). Use it for startup scripts and system configuration that should not be moved into the repository. Empty means workspace-only. Relative paths, drive roots and nonexistent folders are ignored.",
   "config.proxyBypassHosts": "Hosts to reach directly even when a proxy is configured (comma-separated in settings). Defaults to api.deepseek.com: uploading multi-MB request bodies through a proxy is what pushes time-to-first-byte past the idle timeout. This only affects requests PlaitCode itself makes — git push/pull and other child processes keep their own proxy configuration.",
   "config.embeddingProfileId": "Profile whose API key is used for embeddings (semantic recall). DeepSeek has no embeddings API, so point this at a provider that does (e.g. Zhipu, Minimax). Empty disables semantic recall and keeps keyword search.",
   "config.embeddingModel": "Embedding model name, e.g. embedding-3 (Zhipu) or embo-01 (Minimax). Empty disables semantic recall.",

@@ -92,7 +92,8 @@ test('agent loop: a finite step budget stops an endless tool loop and keeps the 
   const result = await runAgent({ client, tools, steps: 3 });
 
   assert.equal(tools.calls.length, 3);
-  assert.equal(client.rounds, 3);
+  // 3 轮工具 + 1 轮「被迫停下后补结论」（0.4.45：停止也要给出结论）
+  assert.equal(client.rounds, 4);
   assert.equal(result.stoppedByStepLimit, true);
   assert.equal(result.stopReason, 'stepLimit');
   assert.equal(result.tools.length, 3, '已执行的步骤必须保留下来，供用户接着看/接着做');
@@ -280,7 +281,8 @@ test('agent loop: consecutive failing rounds stop the automatic retry', async ()
   const result = await runAgent({ client, tools, steps: 50 });
 
   assert.equal(result.stopReason, 'noProgress');
-  assert.equal(client.rounds, 3);
+  // 3 轮失败 + 1 轮「被迫停下后补结论」
+  assert.equal(client.rounds, 4);
   assert.match(result.content, /全部失败|all failed/);
 });
 
@@ -492,7 +494,8 @@ test('agent loop: 没有待执行消息时，步数用尽照常收尾', async ()
     hasPendingTasks: () => false,
   });
   assert.equal(result.stopReason, 'stepLimit');
-  assert.equal(client.rounds, 2);
+  // 2 轮工具 + 1 轮「被迫停下后补结论」
+  assert.equal(client.rounds, 3);
 });
 
 /**
@@ -546,7 +549,8 @@ test('agent loop: 输出变了就不算空转（读 → 改 → 再读 照常放
   const result = await runAgent({ client, tools, steps: 5 });
 
   assert.equal(result.stopReason, 'stepLimit', '真实推进时不该被空转守卫拦下');
-  assert.equal(client.rounds, 5);
+  // 5 轮工具 + 1 轮「被迫停下后补结论」
+  assert.equal(client.rounds, 6);
   assert.equal(result.tools.filter((item) => item.status === 'denied').length, 0);
 });
 
@@ -587,7 +591,8 @@ test('agent loop: 清单做完后仍按步数上限收尾', async () => {
   const result = await runAgent({ client, tools, steps: 2, hasUnfinishedTodos: () => false });
 
   assert.equal(result.stopReason, 'stepLimit');
-  assert.equal(client.rounds, 2);
+  // 2 轮工具 + 1 轮「被迫停下后补结论」
+  assert.equal(client.rounds, 3);
 });
 
 /**

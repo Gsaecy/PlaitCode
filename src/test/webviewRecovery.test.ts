@@ -132,6 +132,53 @@ test('视图解析后：HTML 真的被赋上，且带「界面没加载成功」
   }
 });
 
+/**
+ * 用户 2026-12-12（贴图）：右侧那块 HWChat 面板是**均匀的浅灰** —— 没有文字、
+ * 连兜底卡片都没有。这说明 `webview.html` 根本没赋上（赋过的话至少能看到兜底文案）。
+ *
+ * 两个具体成因，都在这里钉住：
+ *  1. 视图第一次可见时 `htmlSetAt === 0`（从没赋过），旧代码只推状态不赋 HTML ——
+ *     往一个空文档里发消息，界面就是白的；
+ *  2. 「快速重建额度用尽」被当成停止（`clearInterval` 之后再不管），
+ *     于是白屏以后一直白，只能重载窗口。
+ */
+test('生成 HTML 抛异常时，面板仍要拿到一份自包含的可读页面（白屏在物理上不可能）', async () => {
+  const { emergencyHtml } = await import('../views/chatPanel.js');
+  const html = emergencyHtml('boom <script>alert(1)</script>');
+  assert.match(html, /HWChat 界面没能生成/, '要说明发生了什么');
+  assert.match(html, /HWChat: 重新加载界面/, '要告诉用户下一步做什么');
+  assert.match(html, /boom &lt;script&gt;alert\(1\)&lt;\/script&gt;/, '错误原文要转义后展示，不能当 HTML 执行');
+  assert.doesNotMatch(html, /<script/i, '兜底页不能依赖脚本');
+  assert.doesNotMatch(html, /<link/i, '兜底页不能依赖外部样式（生成失败的原因可能就是资源 URI 算不出来）');
+
+  // 接线：`assignWebviewHtml` 里必须真的 catch 住并改用兜底页。
+  const { readFileSync } = await import('node:fs');
+  const source = readFileSync('src/views/chatPanel.ts', 'utf8');
+  const start = source.indexOf('private assignWebviewHtml');
+  const body = source.slice(start, source.indexOf('private armWebviewWatchdog', start));
+  assert.match(body, /try \{[\s\S]*?this\.html\(this\.view\.webview\)[\s\S]*?\} catch \(error\)/, '生成 HTML 要包在 try/catch 里');
+  assert.match(body, /html = emergencyHtml\(detail\)/, '失败时要赋兜底页');
+});
+
+test('心跳额度用尽不是「停止」：要退到慢速重建，永远不放弃', async () => {
+  const { heartbeatAction, WEBVIEW_HEARTBEAT_MAX_RECOVERIES, WEBVIEW_HEARTBEAT_SLOW_MS } = await import('../views/webviewHealth.js');
+  assert.equal(heartbeatAction('ok'), 'wait');
+  assert.equal(heartbeatAction('waiting'), 'wait');
+  assert.equal(heartbeatAction('rebuild'), 'rebuild');
+  assert.equal(heartbeatAction('give-up'), 'rebuild-slow', '额度用完仍要重建 —— 只是放慢');
+  assert.ok(WEBVIEW_HEARTBEAT_MAX_RECOVERIES > 0);
+  assert.ok(WEBVIEW_HEARTBEAT_SLOW_MS >= 30_000, '慢速档要足够慢，别刷日志/抢资源');
+
+  // 接线：不能再用 clearInterval 关掉看门狗。
+  const { readFileSync } = await import('node:fs');
+  const source = readFileSync('src/views/chatPanel.ts', 'utf8');
+  const start = source.indexOf('private armHeartbeatWatch');
+  const body = source.slice(start, source.indexOf('webviewHeartbeatState', start));
+  assert.match(body, /heartbeatAction\(verdict\)/, '要用 heartbeatAction 决定动作');
+  assert.doesNotMatch(body, /clearInterval\s*\(/, '不得因为额度用尽就停掉心跳看门狗');
+  assert.match(body, /heartbeatSlow = true/, '要进入慢速档');
+});
+
 test('chat.js 启动成功时会把兜底层收起来（否则正常界面会被它盖住）', async () => {
   const { readFileSync } = await import('node:fs');
   const js = readFileSync('media/chat.js', 'utf8');

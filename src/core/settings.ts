@@ -90,6 +90,25 @@ export function readSettings(): ChatSettings {
     requestHeaders: activeProfile.requestHeaders,
     requestTimeoutSeconds: clamp(configuration.get<number>('requestTimeoutSeconds', 120), 10, 900),
     proxy: String(configuration.get<string>('proxy', '') ?? '').trim(),
+    /*
+     * 代理总开关。
+     *
+     * 默认值是**动态**的：老配置里只有 `hwchat.proxy`，没有这一项 —— 若默认当「关」，
+     * 这些人升级后会突然变成直连、连不上服务器。所以「没配过这一项时」沿用旧行为：
+     * 填了地址就算启用，没填地址就是关（= 直连）。
+     * 一旦用户在设置页动过开关，就按存下来的布尔值走。
+     */
+    proxyEnabled: configuration.get<boolean>(
+      'proxyEnabled',
+      Boolean(String(configuration.get<string>('proxy', '') ?? '').trim()),
+    ) === true,
+    /*
+     * 工作区之外的额外可访问目录。
+     *
+     * 只接受绝对路径：相对路径没有可解析的基准（多根工作区里更歧义），
+     * 宁可不生效也不要猜错目录 —— 这里猜错等于把权限开到别的地方。
+     */
+    extraRoots: normalizeRootList(configuration.get<unknown>('extraRoots', [])),
     proxyBypassHosts: normalizeHostList(configuration.get<unknown>('proxyBypassHosts', ['api.deepseek.com'])),
     embeddingProfileId: String(configuration.get<string>('embeddingProfileId', '') ?? '').trim(),
     embeddingModel: String(configuration.get<string>('embeddingModel', '') ?? '').trim(),
@@ -139,6 +158,8 @@ export async function updateSettings(values: Partial<ChatSettings>): Promise<voi
     ['requestHeaders', values.requestHeaders],
     ['requestTimeoutSeconds', values.requestTimeoutSeconds],
     ['proxy', values.proxy],
+    ['proxyEnabled', values.proxyEnabled],
+    ['extraRoots', values.extraRoots === undefined ? undefined : normalizeRootList(values.extraRoots)],
     ['defaultMode', values.defaultMode],
     // 权限预设 / 最大步数 / 思考深度**不写配置**：它们属于对话，随对话存档。
     // 旧实现写全局设置，于是「在 A 对话放宽权限」会连带影响所有新对话。
@@ -469,12 +490,43 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /**
+ * 「工作区之外的额外可访问目录」归一化。
+ *
+ * 只收**绝对路径**：相对路径没有可解析的基准（多根工作区里更歧义），猜错一个就等于
+ * 把权限开到了别的目录，所以宁可丢掉也不猜。去重后再返回。
+ *
+ * Windows 上同时接受 `C:\x` 与 `C:/x`，统一成反斜杠形式（与 `fsPath` 一致），
+ * 免得同一个目录被当成两处。
+ */
+export function normalizeRootList(value: unknown): string[] {
+  const raw = Array.isArray(value)
+    ? value
+    : typeof value === 'string' ? value.split(/[,\n;]/) : [];
+  const roots: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    let root = item.trim();
+    if (!root) continue;
+    // 去掉可能带上的引号（用户从资源管理器复制的路径有时带引号）
+    root = root.replace(/^["']|["']$/g, '').trim();
+    if (!root) continue;
+    const absolute = /^[a-zA-Z]:[\\/]/.test(root) || root.startsWith('\\\\') || root.startsWith('/');
+    if (!absolute) continue;
+    if (process.platform === 'win32') root = root.replace(/\//g, '\\');
+    // 去掉尾部多余的分隔符（`C:\a\` 与 `C:\a` 是同一个目录）
+    root = root.replace(/[\\/]+$/, '');
+    if (!root || root.length <= 2) continue; // 拒绝 `C:` / `/` 这种「整个盘」
+    if (!roots.some((existing) => existing.toLowerCase() === root.toLowerCase())) roots.push(root);
+  }
+  return roots;
+}
+
+/**
  * 「走代理时直连的主机」归一化：允许数组或逗号/换行分隔的字符串。
  *
  * 只留主机名（去掉协议、端口、路径），统一小写；空项丢掉。默认放行 api.deepseek.com。
  */
-export function normalizeHostList(value: unknown): string[] {
-  const raw = Array.isArray(value)
+export function normalizeHostList(value: unknown): string[] {  const raw = Array.isArray(value)
     ? value
     : typeof value === 'string' ? value.split(/[,\n;]/) : [];
   const hosts: string[] = [];

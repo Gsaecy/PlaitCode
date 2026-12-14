@@ -131,17 +131,59 @@
    * 结束围栏没出现（流式输出到一半）时，剩下的行全算代码 —— 这样已经出现的部分
    * 会立刻按代码块渲染，而不是先闪成一大段正文再跳变。
    */
-  function collectFenceBlock(lines, startIndex) {
+  function collectFenceBlock(lines, startIndex, options) {
     const list = Array.isArray(lines) ? lines : [];
     const info = matchFenceStart(list[startIndex]);
     if (info === null) return null;
+    return collectFenceTail(list, startIndex, info, options);
+  }
+
+  /**
+   * 已经知道围栏信息（info）时收集代码体。
+   *
+   * 为什么要单独抽出来：模型常把围栏写在列表项**同一行**上
+   * （`- \`\`\`powershell loc=local tool=powershell`），这一行的整行匹配不到围栏
+   * （前面有 `- `），但列表项正文本身就是一个围栏开头。那种情况下 info 由调用方
+   * 从列表项正文里解出来，代码体仍然从下一行开始。
+   *
+   * 真实事故（用户 2026-12-12 贴图）：那条列表项被当成普通文字（反引号原样显示），
+   * 而后面的**结束围栏**被当成了开头 —— 于是「预期 / 第 2 步」全被吞进一个
+   * 标着 `code` 的代码块里。
+   *
+   * @param options.allowUnterminated 还没出现结束围栏时是否仍按代码块渲染。
+   *   流式输出要 `true`（避免闪动）；已经写完的正文传 `false`：**空 info 且没有结束围栏**
+   *   的孤立反引号几乎一定是排版事故，把它当成正文比吞掉后面整段内容安全。
+   */
+  function collectFenceTail(lines, startIndex, info, options) {
+    const list = Array.isArray(lines) ? lines : [];
+    const allowUnterminated = !options || options.allowUnterminated !== false;
     const code = [];
     let index = startIndex + 1;
-    while (index < list.length && !/^\s*`{3,}\s*$/.test(String(list[index] == null ? '' : list[index]))) {
+    while (index < list.length && !isFenceCloser(list[index])) {
       code.push(String(list[index] == null ? '' : list[index]));
       index += 1;
     }
-    return { info, code: code.join('\n'), nextIndex: index < list.length ? index + 1 : list.length };
+    if (index >= list.length) {
+      if (!allowUnterminated && !String(info == null ? '' : info).trim()) return null;
+      return { info, code: code.join('\n'), nextIndex: list.length };
+    }
+    return { info, code: code.join('\n'), nextIndex: index + 1 };
+  }
+
+  /** 只由反引号组成的行 = 结束围栏。 */
+  function isFenceCloser(line) {
+    return /^\s*`{3,}\s*$/.test(String(line == null ? '' : line));
+  }
+
+  /**
+   * 这一行如果是「围栏 + 列表标记」混在一起（`- \`\`\`bash loc=local`），返回围栏信息。
+   *
+   * 只认列表标记后面的内容**以围栏开头**的情况；`- 先跑 \`\`\`bash` 这种不去碰。
+   */
+  function fenceInListItem(line) {
+    const match = String(line == null ? '' : line).match(/^\s*(?:[-*+]|\d{1,3}[.)])\s+(`{3,}[\s\S]*)$/);
+    if (!match) return null;
+    return matchFenceStart(match[1]);
   }
 
   /**
@@ -176,6 +218,9 @@
     parseFenceInfo,
     matchFenceStart,
     collectFenceBlock,
+    collectFenceTail,
+    isFenceCloser,
+    fenceInListItem,
     dedentCode,
   };
 })();

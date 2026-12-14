@@ -32,6 +32,30 @@ const QUOTED_STRING = /'([^']*)'|"([^"]*)"/g;
 const BARE_ABSOLUTE_PATH = /(^|[\s'"=(,;:])(\/[^\s'"`;&|<>(){}]+|[A-Za-z]:[\\/][^\s'"`;&|<>(){}]*)/g;
 /** 只读设备与管道目标，不属于“访问工作区外文件”。 */
 const HARMLESS_DEVICE_PATH = /^\/(?:dev\/(?:null|stdout|stderr|tty|fd\/\d+)|proc\/self\/fd\/\d+)$/;
+
+/**
+ * 转义引号的占位符。
+ *
+ * 真实事故（用户 2026-12-12）：`cmd /c "findstr /C:\"SmcCx0102\" C:\Windows\INF\*.inf 2>nul"`
+ * 被拦下时，报出来的路径是 **`C:\Windows\INF\*.inf 2>nul`** —— 重定向也粘在路径后面。
+ * 原因：扫描器不认 `\"`，把「转义引号」当成了字符串结束，于是同一段引号内容被切成两半，
+ * 后半段整体被当成一个「绝对路径」。
+ *
+ * 现在先把 `\"` / `\'` 换成占位符再扫引号（字符串边界正确），
+ * 报错里的路径再从占位符还原成真实引号。
+ */
+const ESCAPED_DOUBLE_QUOTE = '\u0001';
+const ESCAPED_SINGLE_QUOTE = '\u0002';
+
+function maskEscapedQuotes(text: string): string {
+  return String(text ?? '').replace(/\\(["'])/g, (_match, quote: string) => (
+    quote === '"' ? ESCAPED_DOUBLE_QUOTE : ESCAPED_SINGLE_QUOTE
+  ));
+}
+
+function unmaskEscapedQuotes(text: string): string {
+  return String(text ?? '').replaceAll(ESCAPED_DOUBLE_QUOTE, '"').replaceAll(ESCAPED_SINGLE_QUOTE, "'");
+}
 /**
  * 单独出现的文件系统根 `/`（前后都是空白或分隔符）。
  * BARE_ABSOLUTE_PATH 要求 `/` 后至少有一个字符，因此 `rm -rf /`、`chown -R x /`
@@ -149,7 +173,13 @@ export function commandPathViolation(
   // **带引号的绝对路径**（`open('/etc/passwd')` 这种真实访问照样拦住）。
   const heredocs = heredocRanges(rawCommand);
   const bodies = heredocs.map((range) => rawCommand.slice(range.start, range.end));
-  const command = maskPatternFlagArguments(maskPatternArguments(maskRanges(rawCommand, heredocs)));
+  /*
+   * 远端命令（`ssh host "…"`）里的 `~`、`/var/www` 属于**那台远端机器**，
+   * 不是本机文件访问 —— 一起遮掉，见 `remoteCommandRanges`。
+   * `-i` 指向的密钥文件仍在遮罩之外，照常按本地路径校验。
+   */
+  const remote = remoteCommandRanges(rawCommand);
+  const command = maskEscapedQuotes(maskPatternFlagArguments(maskPatternArguments(maskRanges(rawCommand, [...heredocs, ...remote]))));
   if (ESCAPING_PATH.test(command)) {
     return tt('path.blockedGeneric');
   }
@@ -162,7 +192,7 @@ export function commandPathViolation(
   const candidates: string[] = [];
   // 带引号的路径可以含空格（例如 "…/AI projects/x"），要整体取出再判断。
   for (const match of withoutUrls.matchAll(QUOTED_STRING)) {
-    const value = (match[1] ?? match[2] ?? '').trim();
+    const value = unmaskEscapedQuotes((match[1] ?? match[2] ?? '').trim());
     // 跨行的「字符串」不是路径：`css = """ … /* … */ … """` 这种整段代码块
     // 会被 isAbsolute 误判（因为正文里有以 `/` 开头的注释行）。
     if (/[\r\n]/.test(value)) continue;
@@ -170,7 +200,7 @@ export function commandPathViolation(
   }
   const unquoted = withoutUrls.replace(QUOTED_STRING, ' ');
   for (const match of unquoted.matchAll(BARE_ABSOLUTE_PATH)) {
-    candidates.push(match[2]!);
+    candidates.push(unmaskEscapedQuotes(match[2]!));
   }
   // 裸根 `/`：上面的 BARE_ABSOLUTE_PATH 要求 `/` 后至少一个字符，会漏掉
   // `rm -rf /` 这类写法，这里补一条独立检出。
@@ -196,13 +226,13 @@ export function commandPathViolation(
    * 这三类内容的共同点是**一定是代码/写入目标**，扫里面的绝对路径不会误伤
    * 普通参数（例如 `git commit -m "$(cat msg.txt)"` 里没有绝对路径）。
    */
-  for (const payload of scriptPayloads(rawCommand)) candidates.push(...absolutePathsIn(payload));
-  for (const target of redirectTargets(withoutUrls)) {
-    if (isAbsolute(target) || /^[A-Za-z]:[\\/]/.test(target)) candidates.push(target);
+  for (const payload of [...scriptPayloads(rawCommand), ...scriptPayloads(command)]) candidates.push(...absolutePathsIn(payload));  for (const target of redirectTargets(withoutUrls)) {
+    const value = unmaskEscapedQuotes(target);
+    if (isAbsolute(value) || /^[A-Za-z]:[\\/]/.test(value)) candidates.push(value);
   }
 
   for (const raw of candidates) {
-    const candidate = raw.replace(/[.,;:)\]]+$/, '');
+    const candidate = unmaskEscapedQuotes(raw).replace(/[.,;:)\]]+$/, '');
     if (!candidate) continue;
     /*
      * 正则字面量不是文件路径。
@@ -305,6 +335,132 @@ export function looksLikeRegexLiteral(candidate: string): boolean {
  * 可那段是 **CSS 注释**，并不是文件访问。heredoc 正文是代码/样式数据，不是命令行
  * 参数，不能按命令行参数的方式扫描。
  */
+/**
+ * 远程命令里那些「看起来像本地路径」的参数不能按本地隔离校验。
+ *
+ * 现场（用户 2026-12-12 连贴三次）：
+ *
+ *     ssh -i "tmp\dongle\keys\bio-zhiyan" root@8.148.82.87 "pwd; ls -la ~ | head -40"
+ *     → 命令被路径隔离策略拦截：不能引用工作区外路径、HOME 或上级目录
+ *
+ *     ssh … root@8.148.82.87 "find /var/www/bio-zhiyan.com -name '*.conf'"
+ *     → 路径 /var/www/bio-zhiyan.com 不在当前工作区内
+ *
+ * 这两条都是**在远端机器上**执行的内容：`~` 是远端的家目录，`/var/www` 是远端的
+ * 目录，跟本机工作区毫无关系，也不构成本机的任何文件访问。拦下来只会把「连接服务器
+ * 排查问题」这件事彻底堵死（而且给出的改写建议会把远端路径改成本机路径，越改越错）。
+ *
+ * 所以这里识别出「远端命令」的区间（`ssh host "<cmd>"` 里 host 之后的部分、
+ * `kubectl exec … -- cmd`、`docker exec … cmd`、以及 `scp host:/path` 的 `:path`），
+ * 让它们不参与本地路径校验。`-i` 指向的密钥文件仍然按本地路径校验。
+ */
+const REMOTE_SHELLS = new Set(['ssh', 'mosh', 'sshpass']);
+/** 这些 ssh 选项后面跟一个值（不跟值的一律当开关处理）。 */
+const SSH_OPTIONS_WITH_VALUE = new Set([
+  '-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i',
+  '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q',
+  '-R', '-S', '-W', '-w',
+]);
+
+/**
+ * 按 `&&` / `||` / `|` / `;` / 换行切段，但**引号里的分隔符不算**。
+ *
+ * 为什么不能用 `String.split`（真实误报来源）：`ssh host "a; b ~ c"` 里的 `;` 是远端
+ * 命令的一部分，按它切开之后后半段就不再被认作「ssh 的远端命令」，于是其中的 `~`
+ * 被当成引用本机 HOME —— 用户的服务器排查命令因此整条被拦。
+ */
+function splitTopLevel(command: string): Array<{ text: string; start: number }> {
+  const parts: Array<{ text: string; start: number }> = [];
+  let index = 0;
+  let start = 0;
+  let quote = '';
+  while (index < command.length) {
+    const char = command[index]!;
+    if (quote) {
+      if (char === '\\' && quote === '"') { index += 2; continue; }
+      if (char === quote) quote = '';
+      index += 1;
+      continue;
+    }
+    if (char === '"' || char === "'") { quote = char; index += 1; continue; }
+    const pair = command.slice(index, index + 2);
+    if (pair === '&&' || pair === '||') {
+      parts.push({ text: command.slice(start, index), start });
+      index += 2;
+      start = index;
+      continue;
+    }
+    if (char === '|' || char === ';' || char === '\n' || char === '&') {
+      parts.push({ text: command.slice(start, index), start });
+      index += 1;
+      start = index;
+      continue;
+    }
+    index += 1;
+  }
+  parts.push({ text: command.slice(start), start });
+  return parts;
+}
+
+export function remoteCommandRanges(command: string): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const part of splitTopLevel(command)) {
+    const segment = part.text;
+    const segmentStart = part.start;
+    const tokens = tokenizeSegment(segment);
+    const headIndex = tokens.findIndex((token) => !isAssignment(token.text) && !isGrouping(token.text));
+    if (headIndex < 0) continue;
+    const head = basename(tokens[headIndex]!.text).toLocaleLowerCase().replace(/\.exe$/, '');
+
+    if (REMOTE_SHELLS.has(head) || head === 'scp') {
+      // `scp host:/path`：只遮 `:path` 这一段，本地那一侧照常校验。
+      if (head === 'scp') {
+        for (const token of tokens.slice(headIndex + 1)) {
+          /*
+           * `host:/path` 整个操作数都遮掉（不是只遮 `:path`）。
+           *
+           * 只遮后半段会在带引号时错位：`root@host:"/var/www/x.txt"` 的 token 文本
+           * 去掉了引号，按文本长度倒推偏移会落在 `v` 上，剩下的 `"/` 又构成一个
+           * 「绝对路径 `/`」——实测就是这样被拦的。整个操作数遮掉既准确又简单：
+           * 远端一侧本来就不可能是本机路径。
+           */
+          const match = /^[^:]*@?[A-Za-z0-9._-]+:(.+)$/.exec(token.text);
+          if (!match) continue;
+          ranges.push({ start: segmentStart + token.start, end: segmentStart + token.end });
+        }
+        continue;
+      }
+      let index = headIndex + 1;
+      let destination = -1;
+      while (index < tokens.length) {
+        const text = tokens[index]!.text;
+        if (text === '--') { index += 1; break; }
+        if (text.startsWith('-')) {
+          // `-oStrictHostKeyChecking=no` 这种连写形式没有独立的值。
+          const needsValue = SSH_OPTIONS_WITH_VALUE.has(text) && tokens[index + 1] !== undefined;
+          index += needsValue ? 2 : 1;
+          continue;
+        }
+        destination = index;
+        break;
+      }
+      // 远端命令 = 位置参数（host）之后的一切。
+      const from = destination >= 0 ? tokens[destination]!.end : (tokens[index - 1]?.end ?? segment.length);
+      if (from < segment.length) ranges.push({ start: segmentStart + from, end: segmentStart + segment.length });
+      continue;
+    }
+
+    if (head === 'kubectl' || head === 'docker') {
+      // `kubectl exec … -- cmd` / `docker exec … cmd`：`--` 之后一定是被远程执行的命令。
+      const dashes = tokens.findIndex((token, tokenIndex) => tokenIndex > headIndex && token.text === '--');
+      if (dashes >= 0) {
+        const from = tokens[dashes]!.end;
+        if (from < segment.length) ranges.push({ start: segmentStart + from, end: segmentStart + segment.length });
+      }
+    }
+  }
+  return ranges;
+}
 export function heredocRanges(command: string): Array<{ start: number; end: number }> {
   const ranges: Array<{ start: number; end: number }> = [];
   const lines: Array<{ start: number; end: number }> = [];
@@ -346,8 +502,7 @@ export function heredocRanges(command: string): Array<{ start: number; end: numb
   return ranges;
 }
 
-/** 把若干区间替换成等长空白（保留换行），使它们不参与后续扫描。 */
-function maskRanges(text: string, ranges: ReadonlyArray<{ start: number; end: number }>): string {
+/** 把若干区间替换成等长空白（保留换行），使它们不参与后续扫描。 */function maskRanges(text: string, ranges: ReadonlyArray<{ start: number; end: number }>): string {
   if (!ranges.length) return text;
   let result = text;
   for (const range of [...ranges].sort((left, right) => right.start - left.start)) {
