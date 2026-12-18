@@ -393,6 +393,7 @@
     fields.proxy.disabled = !on;
     fields.proxyBypassHosts.disabled = !on;
     fields.proxy.closest('.setting-row')?.classList.toggle('is-disabled', !on);
+    fields.proxyBypassHosts.closest('.setting-row')?.classList.toggle('is-disabled', !on);
   }
   fields.proxyEnabled.addEventListener('change', () => {
     syncProxyEnabled();

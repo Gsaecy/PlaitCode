@@ -6,6 +6,7 @@
  * `resolveProxyAddress()` —— 这里执行的就是它，不依赖网络也不依赖 VS Code。
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { resolveProxyAddress } from '../providers/proxyFetch';
 
@@ -29,4 +30,13 @@ test('proxy switch: empty or blank address is always direct', () => {
 
 test('proxy switch: address is trimmed', () => {
   assert.equal(resolveProxyAddress({ proxy: '  http://127.0.0.1:8080  ', proxyEnabled: true }), 'http://127.0.0.1:8080');
+});
+
+test('proxy switch UI: sliding switch like other booleans, not a bare checkbox + text', () => {
+  const panel = readFileSync('src/views/settingsPanel.ts', 'utf8');
+  assert.match(panel, /<input id="proxyEnabled" class="switch" type="checkbox"/, '代理开关要复用左右滑动的 .switch');
+  assert.doesNotMatch(panel, /inline-control"><input id="proxyEnabled"/, '不要再画成裸复选框 + 文字');
+  const css = readFileSync('media/settings.css', 'utf8');
+  assert.match(css, /\.switch:checked::after\s*\{[^}]*translateX/, '开启时圆点要滑到右侧');
+  assert.match(css, /\.switch:checked\s*\{[^}]*background:\s*var\(--accent\)/, '开启态要有明确底色');
 });

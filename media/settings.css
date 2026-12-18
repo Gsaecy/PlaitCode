@@ -195,10 +195,25 @@ input::placeholder, textarea::placeholder { color: var(--vscode-input-placeholde
 .range-control input { accent-color: var(--accent); }
 .range-control output { text-align: right; font: 11px var(--mono); }
 
-.switch { appearance: none; justify-self: end; width: 38px; height: 22px; margin: 0; padding: 2px; border: 0; border-radius: 11px; background: var(--surface-hover); transition: background 140ms ease; }
-.switch::after { content: ""; display: block; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); transition: transform 140ms ease; }
-.switch:checked { background: var(--success); }
-.switch:checked::after { transform: translateX(16px); }
+/* 左右滑动的开关：关闭=淡灰轨道，开启=强调色轨道，白色圆点平移。 */
+.switch {
+  appearance: none; -webkit-appearance: none;
+  justify-self: end; width: 36px; height: 20px; margin: 0; padding: 2px;
+  border: 1px solid color-mix(in srgb, var(--fg) 16%, transparent); border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  cursor: pointer; transition: background 140ms ease, border-color 140ms ease;
+}
+.switch::after {
+  content: ""; display: block; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--bg); box-shadow: 0 1px 2px rgba(0,0,0,.28);
+  transition: transform 140ms ease, background 140ms ease;
+}
+.switch:hover { border-color: color-mix(in srgb, var(--fg) 26%, transparent); }
+.switch:checked { border-color: transparent; background: var(--accent); }
+.switch:checked::after { background: var(--accent-text); transform: translateX(16px); }
+.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.switch:disabled { opacity: .45; cursor: default; }
+.setting-row.is-disabled > span:first-child { opacity: .55; }
 
 .storage-meter { height: 5px; margin: 0 3px 10px; overflow: hidden; border-radius: 3px; background: var(--surface); }
 .storage-meter span { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--accent); transition: width 180ms ease; }

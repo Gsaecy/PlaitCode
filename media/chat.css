@@ -22,8 +22,8 @@
   --success: var(--vscode-testing-iconPassed, var(--vscode-terminal-ansiGreen, #1a7f37));
   --warning: var(--vscode-editorWarning-foreground, var(--vscode-terminal-ansiYellow, #9a6700));
   --user-accent: var(--vscode-terminal-ansiYellow, #c65f00);
-  --user-bg: color-mix(in srgb, var(--user-accent) 8%, var(--bg));
-  --user-border: color-mix(in srgb, var(--user-accent) 32%, var(--border));
+  --user-bg: color-mix(in srgb, var(--user-accent) 5%, var(--bg));
+  --user-border: color-mix(in srgb, var(--user-accent) 20%, var(--border));
   --danger: var(--vscode-errorForeground, #cf222e);
   /* 用户消息执行状态的四色：橙=还没执行、蓝=执行中、绿=已执行、灰=已跳过。
      用 VS Code 的图表色系，深浅主题都有对应值；拿不到时退回一组能读的默认色。 */
@@ -65,7 +65,7 @@ html, body {
 body {
   color: var(--fg);
   background: var(--bg);
-  font: 13px/1.55 var(--font);
+  font: 12.5px/1.56 var(--font);
   letter-spacing: 0;
 }
 
@@ -152,15 +152,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .brand-copy span { color: var(--muted); font-size: 11px; margin-top: 3px; }
 .brand-row .mobile-only { margin-left: auto; }
 
-.icon { width: 17px; height: 17px; flex: 0 0 auto; }
+.icon { width: 14px; height: 14px; flex: 0 0 auto; }
 
 /* ── 界面图标（内容由 media/ui-icons.js 生成）──────────────────────
    所有图标都是同一套 16 格 SVG，尺寸统一在这里定：
    容器负责居中，SVG 自己按容器缩放，不依赖字号和行高。 */
 .ui-icon { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
-.ui-icon svg { display: block; width: 11px; height: 11px; }
-.row-action .ui-icon svg { width: 13px; height: 13px; }
-.tool-status .ui-icon svg { width: 10px; height: 10px; }
+.ui-icon svg { display: block; width: 10px; height: 10px; }
+.row-action .ui-icon svg { width: 11px; height: 11px; }
+.tool-status .ui-icon svg { width: 9px; height: 9px; }
 .task-node-status .ui-icon svg { width: 10px; height: 10px; }
 .todo-status .ui-icon svg { width: 10px; height: 10px; }
 .attachment-chip button .ui-icon svg { width: 10px; height: 10px; }
@@ -172,11 +172,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .icon-button, .row-action {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   cursor: pointer;
 }
@@ -256,14 +256,14 @@ select, option { color: var(--dropdown-fg); background: var(--dropdown-bg); }
 .chat-toolbar {
   position: relative;
   display: grid;
-  gap: 6px;
-  padding: 5px 10px 7px;
-  border-bottom: 1px solid var(--border);
+  gap: 4px;
+  padding: 3px 8px 5px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
   background: var(--bg);
   z-index: 2;
   min-width: 0;
 }
-.toolbar-title-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 34px; }
+.toolbar-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 28px; }
 .toolbar-title-row .conversation-heading { flex: 1 1 auto; }
 /* 控件行：所有控件都是 .toolbar-controls 的直接 flex 子项，靠 space-between 两端对齐。
    相邻控件之间的距离因此恒等——剩余宽度被平均分到每两个相邻控件之间。
@@ -279,8 +279,8 @@ select, option { color: var(--dropdown-fg); background: var(--dropdown-bg); }
   gap: var(--control-gap); min-width: 0;
 }
 .conversation-heading { display: grid; min-width: 0; line-height: 1.2; }
-.conversation-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.conversation-heading span { margin-top: 3px; color: var(--muted); font-size: 10px; }
+.conversation-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.conversation-heading span { margin-top: 2px; color: var(--muted); font-size: 9.5px; }
 .conversation-heading span.live { color: var(--accent); }
 .conversation-heading span.restricted { color: var(--warning); }
 /* 标题行：标题吃掉剩余宽度（超长省略），项目徽标和标题按钮固定宽度，不被长标题挤没。 */
@@ -302,7 +302,7 @@ select, option { color: var(--dropdown-fg); background: var(--dropdown-bg); }
    多个项目标签时同样从状态文字右边依次往左往右排（flex 行从左到右），不会右对齐或换列。 */
 .conversation-status-line {
   display: flex; align-items: center; justify-content: flex-start;
-  gap: 8px; min-width: 0; margin-top: 3px;
+  gap: 8px; min-width: 0; margin-top: 2px;
 }
 /* 状态文字可以被压缩并省略。
    #connectionState 是 id，特异性已经高于 `.conversation-heading span`，不用再加前缀。 */
@@ -319,7 +319,7 @@ select, option { color: var(--dropdown-fg); background: var(--dropdown-bg); }
   flex: 0 0 auto; max-width: 55%; margin: 0;
   padding: 0; border: 0; border-radius: 0; background: none;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--project); font-size: 10px; font-weight: 600; line-height: 1.6;
+  color: var(--project); font-size: 9.5px; font-weight: 600; line-height: 1.5;
 }
 .conversation-heading .project-badge.missing { color: var(--danger); }
 /* 涉及多个项目时名字之间用 `·` 分隔，间距靠 letter-spacing 拉开一点，不加边框。 */
@@ -327,7 +327,7 @@ select, option { color: var(--dropdown-fg); background: var(--dropdown-bg); }
 /* 标题右侧的小图标按钮（编辑 / 对勾 / 叉）：无边框，悬停才给底色。 */
 .title-action {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
-  width: 20px; height: 20px; padding: 0;
+  width: 18px; height: 18px; padding: 0;
   border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer;
 }
 .title-action:hover { color: var(--fg); background: var(--surface-hover); }
@@ -341,16 +341,16 @@ select, option { color: var(--dropdown-fg); background: var(--dropdown-bg); }
    箭头到文字的间距由固定的 padding-right 决定，控件变宽变窄都不会变。 */
 .mode-field, .profile-field, .model-field { position: relative; display: inline-flex; align-items: center; min-width: 0; border-radius: 5px; }
 .mode-field::after, .profile-field::after, .model-field::after {
-  content: ''; position: absolute; right: 5px; width: 9px; height: 9px;
-  background-color: var(--dropdown-fg); opacity: .7; pointer-events: none;
-  -webkit-mask: var(--chevron-down) no-repeat center / 9px 9px;
-  mask: var(--chevron-down) no-repeat center / 9px 9px;
+  content: ''; position: absolute; right: 4px; width: 8px; height: 8px;
+  background-color: var(--dropdown-fg); opacity: .55; pointer-events: none;
+  -webkit-mask: var(--chevron-down) no-repeat center / 8px 8px;
+  mask: var(--chevron-down) no-repeat center / 8px 8px;
 }
 .model-field select, .profile-field select, .mode-field select {
-  width: 100%; height: 26px; padding: 0 19px 0 6px;
+  width: 100%; height: 24px; padding: 0 16px 0 5px;
   border: 0; border-radius: 5px;
   color: var(--dropdown-fg); background: transparent;
-  font-family: var(--mono); font-size: 10px;
+  font-family: var(--mono); font-size: 9.5px;
   appearance: none; -webkit-appearance: none;
   text-overflow: ellipsis;
 }
@@ -363,10 +363,10 @@ select, option { color: var(--dropdown-fg); background: var(--dropdown-bg); }
    这里必须用 flex-grow: 0：一旦允许增长，控件的宽度就不再由内容决定，
    宽面板上会出现远宽于文字的空盒子，箭头离文字很远。
    允许收缩（flex-shrink: 1）是为了极窄面板下先压窄控件，而不是硬溢出。 */
-.mode-field { flex: 0 1 auto; width: 60px; min-width: 54px; }
-.profile-field { flex: 0 1 auto; width: 82px; min-width: 64px; }
-.model-field { flex: 0 1 auto; width: 150px; min-width: 96px; }
-.toolbar-controls .icon-button { width: 30px; height: 30px; }
+.mode-field { flex: 0 1 auto; width: 54px; min-width: 48px; }
+.profile-field { flex: 0 1 auto; width: 74px; min-width: 58px; }
+.model-field { flex: 0 1 auto; width: 136px; min-width: 88px; }
+.toolbar-controls .icon-button { width: 26px; height: 26px; }
 /* 兼容旧版 HTML 结构（toolbar-main / toolbar-connection）：升级瞬间若 webview 仍持有旧结构，
    也不会把控件挤成竖排；新版结构不使用这两个类，因此无副作用。 */
 .toolbar-main, .toolbar-connection { min-width: 0; align-items: center; }
@@ -377,21 +377,21 @@ select, option { color: var(--dropdown-fg); background: var(--dropdown-bg); }
    关闭 = 灰描边；开启 = 强调色实心底 + 白色地球（与工具栏其它开关按钮区分开，
    因为这是一个会改变工作方式的开关，状态必须一眼可辨，不能只靠悬停提示）。 */
 .toolbar-toggle[aria-pressed="true"] {
-  color: var(--accent-text);
-  background: var(--accent);
-  border-color: transparent;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
 }
-.toolbar-toggle[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--accent) 88%, #fff); color: var(--accent-text); }
+.toolbar-toggle[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
 .toolbar-toggle[aria-pressed="false"] { color: var(--muted); }
 .toolbar-toggle[aria-pressed="false"]:hover { color: var(--surface-hover-fg); background: var(--surface-hover); }
 .toolbar-toggle[disabled] { opacity: .45; cursor: default; }
-.control-button { display: flex; align-items: center; justify-content: center; gap: 5px; height: 30px; min-width: 45px; padding: 0 8px; border: 0; border-radius: 6px; color: var(--muted); background: transparent; cursor: pointer; }
+.control-button { display: flex; align-items: center; justify-content: center; gap: 4px; height: 26px; min-width: 38px; padding: 0 6px; border: 0; border-radius: 5px; color: var(--muted); background: transparent; cursor: pointer; }
 .control-button:hover, .control-button.active { color: var(--surface-hover-fg); background: var(--surface-hover); }
-.control-button span { min-width: 10px; font: 10px var(--mono); }
+.control-button span { min-width: 9px; font: 9px var(--mono); }
 .control-button:disabled { opacity: .4; cursor: default; }
 /* skills 按钮：以前是「星形图标 + 数量」塞在一个方形按键里，比旁边的纯图标按钮宽一截。
    现在只留图标（数量挪到悬停提示 / aria-label），宽度与 #refreshModelsButton 一致。 */
-#skillsButton { width: 30px; min-width: 0; padding: 0; }
+#skillsButton { width: 26px; min-width: 0; padding: 0; }
 #skillsButton span { display: none; }
 
 .skills-panel { position: absolute; top: calc(100% + 4px); right: 10px; z-index: 9; width: min(410px, calc(100vw - 40px)); max-height: min(560px, calc(100vh - 150px)); overflow: auto; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); box-shadow: var(--shadow); }
@@ -439,26 +439,35 @@ select, option { color: var(--dropdown-fg); background: var(--dropdown-bg); }
    我们的 rAF 又把它覆盖回自己算的值，肉眼看就是整段文字在轻微跳动。
    MDN《scroll anchoring》：只有你自己在管滚动、又碰到跳动时才需要关掉它。 */
 .message-viewport { position: relative; min-height: 0; overflow: auto; overflow-anchor: none; }
+/* 细滚动条：原生宽灰条在深色主题里太抢眼，做窄到 8px、滑块只占 4px。 */
+.message-viewport::-webkit-scrollbar { width: 8px; }
+.message-viewport::-webkit-scrollbar-track { background: transparent; }
+.message-viewport::-webkit-scrollbar-thumb {
+  border: 2px solid transparent; border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 18%, transparent);
+  background-clip: content-box;
+}
+.message-viewport::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--fg) 34%, transparent); background-clip: content-box; }
 /* 悬浮在输入框上方一点：贴住消息区底边，与右侧留出与消息列表一致的边距。 */
 .scroll-to-bottom { position: absolute; bottom: 12px; right: 14px; z-index: 6; border-radius: 999px; background: var(--surface); box-shadow: var(--shadow); }
 /* .icon-button 是 display:grid，会覆盖 [hidden] 的默认 display:none，这里必须显式声明。 */
 .scroll-to-bottom[hidden] { display: none; }
-.message-list { width: min(820px, calc(100% - 40px)); max-width: 100%; margin: 0 auto; padding: 30px 0 42px; }
+.message-list { width: min(820px, calc(100% - 32px)); max-width: 100%; margin: 0 auto; padding: 20px 0 30px; }
 /* 窗口化列表的上下占位块：只负责撑出「没渲染的那些消息」的高度。
    `contain: strict` 让它不参与布局计算，也不被内容影响。 */
 .message-spacer { width: 100%; contain: layout style paint; pointer-events: none; }
-.message { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 16px; margin-bottom: 30px; }
-.message-meta { display: grid; align-content: start; gap: 3px; padding-top: 2px; color: var(--muted); font-size: 10px; text-align: right; }
-.message-meta span { color: var(--fg); font-weight: 650; font-size: 11px; }
-.message-copy-button { justify-self: end; padding: 1px 4px; border: 0; border-radius: 4px; color: var(--muted); background: transparent; font-size: 9px; cursor: pointer; }
-.message-copy-button:hover { color: var(--surface-hover-fg); background: var(--surface-hover); }
+.message { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 10px; margin-bottom: 18px; }
+.message-meta { display: grid; align-content: start; gap: 2px; padding-top: 1px; color: var(--muted); font-size: 9px; text-align: right; }
+.message-meta span { color: var(--fg); font-weight: 600; font-size: 10px; }
+.message-copy-button { justify-self: end; padding: 0 3px; border: 0; border-radius: 4px; color: var(--muted); background: transparent; font-size: 8.5px; opacity: .55; cursor: pointer; }
+.message-copy-button:hover { color: var(--surface-hover-fg); background: var(--surface-hover); opacity: 1; }
 .message-copy-button:disabled { opacity: .6; cursor: default; }
 .message-body { min-width: 0; overflow-wrap: anywhere; }
 .message-body, .message-content, .reasoning-content, .tool-detail, .code-block pre { user-select: text; -webkit-user-select: text; }
 /* 用户消息只用淡底色和边框做区分，正文保持编辑器前景色，不再染成橘黄色。 */
 .message.user .message-meta span { color: var(--fg); }
-.message.user .message-body { padding: 11px 13px; border-radius: 8px; color: var(--fg); background: var(--user-bg); border: 1px solid var(--user-border); }
-.message.error .message-body { border-left: 2px solid var(--danger); padding-left: 12px; }
+.message.user .message-body { padding: 8px 10px; border-radius: 6px; color: var(--fg); background: var(--user-bg); border: 1px solid var(--user-border); }
+.message.error .message-body { border-left: 1.5px solid var(--danger); padding-left: 10px; }
 /* 长用户消息折叠：只留开头几行，底部渐隐提示「下面还有」，右下角「展开全文」。
    用 mask 而不是叠一层渐变遮罩：用户消息有底色 + 边框，叠遮罩要自己配底色，
    换主题（含半透明窗口）就会露出接缝；mask 直接作用于文字本身，跟任何底色都对得上。 */
@@ -474,11 +483,11 @@ select, option { color: var(--dropdown-fg); background: var(--dropdown-bg); }
   gap: 4px;
   margin-top: 2px;
   padding: 1px 6px;
-  border: 1px solid color-mix(in srgb, var(--link) 30%, var(--border));
+  border: 1px solid color-mix(in srgb, var(--link) 24%, var(--border));
   border-radius: 999px;
   color: var(--link);
-  background: color-mix(in srgb, var(--link) 8%, transparent);
-  font-size: 10px;
+  background: transparent;
+  font-size: 9px;
   cursor: pointer;
 }
 .message-clamp-toggle:hover { border-color: var(--link); background: color-mix(in srgb, var(--link) 16%, transparent); }
@@ -490,22 +499,22 @@ select, option { color: var(--dropdown-fg); background: var(--dropdown-bg); }
 /* 用户消息的执行状态徽标：还没执行（橙，虚线）/ 执行中（蓝，呼吸点）/
    已执行（绿）/ 已跳过（灰，虚线）。四种颜色是为了一眼扫出「哪条没跑」，
    多气泡 + 中断继续的时候尤其要看这个。颜色统一走 --exec-color 一个变量。 */
-.message-execution { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
+.message-execution { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
 .message-execution-badge {
   --exec-color: var(--muted);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 1px 8px;
-  border: 1px solid color-mix(in srgb, var(--exec-color) 45%, var(--border));
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--exec-color) 28%, var(--border));
   border-radius: 999px;
   color: var(--exec-color);
-  background: color-mix(in srgb, var(--exec-color) 10%, transparent);
-  font-size: 10px;
-  line-height: 1.6;
+  background: transparent;
+  font-size: 9px;
+  line-height: 1.55;
 }
 /* 圆点用 currentColor：状态一换，点也跟着换色。 */
-.message-execution-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.message-execution-badge::before { content: ''; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
 .message-execution-badge.is-pending { --exec-color: var(--status-pending); border-style: dashed; }
 .message-execution-badge.is-running { --exec-color: var(--status-running); }
 .message-execution-badge.is-running::before { animation: execution-pulse 1.2s ease-in-out infinite; }
@@ -514,12 +523,12 @@ select, option { color: var(--dropdown-fg); background: var(--dropdown-bg); }
 @keyframes execution-pulse { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .message-execution-badge.is-running::before { animation: none; } }
 .message-execution-edit {
-  padding: 2px 10px;
-  border: 1px solid color-mix(in srgb, var(--link) 40%, var(--border));
+  padding: 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--link) 28%, var(--border));
   border-radius: 999px;
   color: var(--link);
-  background: color-mix(in srgb, var(--link) 10%, transparent);
-  font-size: 10px;
+  background: transparent;
+  font-size: 9px;
   cursor: pointer;
 }
 .message-execution-edit:hover { border-color: var(--link); background: color-mix(in srgb, var(--link) 18%, transparent); }
@@ -598,7 +607,7 @@ body.editor-open .message-viewport { overflow: hidden; }
    appendRichText 现在把标题 / 列表 / 表格 / 引用 / 分隔线渲染成真正的结构元素，
    所以必须给出对应层级：浏览器默认的 h1 2em、紧凑列表反而更难读。
    目标是让不写代码的人也能一眼看出「分几块、每块几条、哪条是重点」。 */
-.message-content { line-height: 1.7; }
+.message-content { line-height: 1.6; }
 /* 分段后的「行动说明」：和它下面的执行步骤拉开一点距离，避免文字贴着步骤框；
    最后一段（通常是结论）不再留底部空白。 */
 .message-narration { margin: 0 0 10px; }
@@ -606,13 +615,13 @@ body.editor-open .message-viewport { overflow: hidden; }
 .message-content strong { font-weight: 660; }
 .message-content del { color: var(--muted); }
 .message-content h1, .message-content h2, .message-content h3, .message-content h4, .message-content h5, .message-content h6 {
-  margin: 22px 0 9px; line-height: 1.35; font-weight: 660;
+  margin: 14px 0 6px; line-height: 1.35; font-weight: 600;
 }
-.message-content h1 { padding-bottom: 7px; border-bottom: 1px solid var(--border); font-size: 18px; }
-.message-content h2 { font-size: 16px; }
-.message-content h3 { font-size: 14.5px; }
-.message-content h4 { font-size: 13.5px; }
-.message-content h5, .message-content h6 { font-size: 13px; color: var(--muted); }
+.message-content h1 { padding-bottom: 5px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); font-size: 16px; }
+.message-content h2 { font-size: 14.5px; }
+.message-content h3 { font-size: 13.5px; }
+.message-content h4 { font-size: 12.5px; }
+.message-content h5, .message-content h6 { font-size: 12px; color: var(--muted); }
 /*
  * 「我的理解」：每轮回答的第一块（提示词里写死的形状）。
  * 用户先要确认「它懂没懂我说的话」，所以给它一个和正文标题不同的样子：
@@ -622,20 +631,21 @@ body.editor-open .message-viewport { overflow: hidden; }
 .message-content h2.is-understanding,
 .message-content h3.is-understanding,
 .message-content h4.is-understanding {
-  margin: 0 0 8px; padding: 2px 0 2px 10px; border-left: 3px solid var(--accent, #4d9fec);
-  font-size: 13px; font-weight: 700; letter-spacing: .02em; color: var(--muted);
+  margin: 0 0 6px; padding: 1px 0 1px 7px;
+  border-left: 2px solid color-mix(in srgb, var(--accent, #4d9fec) 55%, transparent);
+  font-size: 12px; font-weight: 600; letter-spacing: .01em; color: var(--muted);
 }
-.message-content ul, .message-content ol { margin: 0 0 12px; padding-left: 22px; }
+.message-content ul, .message-content ol { margin: 0 0 8px; padding-left: 18px; }
 .message-content ul { list-style: disc; }
 .message-content ul ul { list-style: circle; }
 .message-content ol { list-style: decimal; }
-.message-content li { margin: 0 0 5px; white-space: pre-wrap; }
+.message-content li { margin: 0 0 3px; white-space: pre-wrap; }
 .message-content li::marker { color: var(--muted); }
-/* 嵌套列表收窄缩进：侧栏只有 420px，深一层再占 22px 正文就没宽度了。 */
-.message-content li > ul, .message-content li > ol { margin: 5px 0 0; padding-left: 18px; }
+/* 嵌套列表收窄缩进：侧栏只有 420px，深一层再占 18px 正文就没宽度了。 */
+.message-content li > ul, .message-content li > ol { margin: 3px 0 0; padding-left: 14px; }
 .message-content blockquote {
-  margin: 0 0 12px; padding: 2px 12px;
-  border-left: 3px solid color-mix(in srgb, var(--accent) 52%, var(--border));
+  margin: 0 0 8px; padding: 1px 9px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 42%, var(--border));
   color: color-mix(in srgb, var(--fg) 86%, transparent);
 }
 .message-content blockquote > :last-child { margin-bottom: 0; }
@@ -645,14 +655,14 @@ body.editor-open .message-viewport { overflow: hidden; }
    注意：这里不写 .message-content 前缀 —— 思考过程里也会走同一套渲染，
    只是字号更小，所以下面单独给 .reasoning-content 收一档。 */
 .message-callout {
-  margin: 0 0 12px; padding: 2px 12px;
-  border-left: 3px solid color-mix(in srgb, var(--accent) 52%, var(--border));
+  margin: 0 0 8px; padding: 1px 9px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 42%, var(--border));
   color: color-mix(in srgb, var(--fg) 86%, transparent);
 }
 .message-callout > :last-child { margin-bottom: 0; }
 .callout-head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
 .callout-head .callout-icon { flex: 0 0 auto; }
-.callout-head .callout-icon svg { width: 12px; height: 12px; }
+.callout-head .callout-icon svg { width: 10px; height: 10px; }
 .callout-title { font-weight: 660; }
 /* 危险：标题取红色；图标取亮黄。
    亮黄压在浅色背景上对比度只有 1.6:1 左右，几乎看不见，所以给图标加一层
@@ -672,10 +682,10 @@ body.editor-open .message-viewport { overflow: hidden; }
 .reasoning-content .message-callout { margin: 0 0 10px; padding: 2px 10px; border-left-width: 2px; }
 .reasoning-content .callout-head { margin-bottom: 3px; }
 .reasoning-content .callout-head .callout-icon svg { width: 10px; height: 10px; }
-.message-content hr { margin: 18px 0; border: 0; border-top: 1px solid var(--border); }
-.message-content .table-wrap { margin: 0 0 14px; overflow-x: auto; }
-.message-content table { width: 100%; border-collapse: collapse; font-size: 12px; line-height: 1.55; }
-.message-content th, .message-content td { padding: 6px 10px; border: 1px solid var(--border); vertical-align: top; text-align: left; }
+.message-content hr { margin: 12px 0; border: 0; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.message-content .table-wrap { margin: 0 0 10px; overflow-x: auto; }
+.message-content table { width: 100%; border-collapse: collapse; font-size: 11px; line-height: 1.5; }
+.message-content th, .message-content td { padding: 4px 7px; border: 1px solid color-mix(in srgb, var(--border) 60%, transparent); vertical-align: top; text-align: left; }
 /*
  * 表格里的文件引用胶囊必须能被压窄。
  *
@@ -766,7 +776,7 @@ body.editor-open .message-viewport { overflow: hidden; }
   border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
 }
-.message-usage { color: var(--muted); font-size: 10px; margin-top: 10px; }
+.message-usage { color: var(--muted); font-size: 9px; margin-top: 6px; }
 .message-skills { margin: 0 0 12px; color: var(--muted); }
 .message-skills summary { cursor: pointer; font-size: 10px; }
 .message-skills-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
@@ -774,41 +784,41 @@ body.editor-open .message-viewport { overflow: hidden; }
 .message-skills-list strong { color: var(--fg); font-size: 9px; }
 .message-skills-list small { font-size: 8px; }
 
-.tool-stack { margin: 0 0 16px; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; background: var(--vscode-textCodeBlock-background, var(--surface)); }
+.tool-stack { margin: 0 0 10px; border: 1px solid color-mix(in srgb, var(--border) 60%, transparent); border-radius: 5px; overflow: hidden; background: transparent; }
 /*
  * 整轮执行过程的那一个折叠（`执行过程 · N 条命令 · M 个文件`）。
- * 它包住整个 `.tool-stack`，所以自己只负责外框与那一行 summary，
- * 里面每一步仍然是原来的 `.tool-execution` 卡片（展开后才建正文）。
+ * 参考 Copilot Chat 的工具列表：不套卡片，只用一行浅灰小字 + 细箭头；
+ * 展开后才出现里面的每一步，避免每条回复都被一整块深色框压住。
  */
-.execution-fold { margin: 12px 0 16px; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; background: var(--vscode-textCodeBlock-background, var(--surface)); }
-.execution-fold > summary { display: flex; align-items: center; gap: 7px; min-height: 32px; padding: 6px 10px; cursor: pointer; list-style: none; color: var(--muted); font-size: 11px; font-weight: 600; }
+.execution-fold { margin: 8px 0 10px; overflow: hidden; }
+.execution-fold > summary { display: flex; align-items: center; gap: 5px; min-height: 24px; padding: 3px 2px; border-radius: 4px; cursor: pointer; list-style: none; color: var(--muted); font-size: 10.5px; font-weight: 500; }
 .execution-fold > summary::-webkit-details-marker { display: none; }
-.execution-fold > summary:hover { background: var(--surface); }
+.execution-fold > summary:hover { color: var(--fg); background: color-mix(in srgb, var(--surface) 55%, transparent); }
 /* 展开时把箭头转下来，和原生 details 的观感一致 */
 .execution-fold > summary .ui-icon { transition: transform .12s ease; }
+.execution-fold > summary .ui-icon svg { width: 8px; height: 8px; }
 .execution-fold[open] > summary .ui-icon { transform: rotate(90deg); }
-/* 展开后里面的 tool-stack 已经有自己的边框，去掉一圈重复的描边 */
-.execution-fold[open] > summary { border-bottom: 1px solid var(--border); }
+.execution-fold[open] > summary { border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent); border-radius: 4px 4px 0 0; }
 .execution-fold > .tool-stack { margin: 0; border: 0; border-radius: 0; }
-.tool-stack-heading { min-height: 30px; padding: 7px 10px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 10px; font-weight: 600; }
-.tool-execution { border-bottom: 1px solid var(--border); }
+.tool-stack-heading { min-height: 24px; padding: 4px 8px; border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent); color: var(--muted); font-size: 9px; font-weight: 600; }
+.tool-execution { border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent); }
 .tool-execution:last-child { border-bottom: 0; }
-.tool-execution summary { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 7px; min-height: 35px; padding: 6px 10px; cursor: pointer; list-style: none; }
+.tool-execution summary { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 6px; min-height: 26px; padding: 3px 6px; cursor: pointer; list-style: none; }
 .tool-execution summary::-webkit-details-marker { display: none; }
-.tool-execution summary:hover { background: var(--surface); }
-.tool-status { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: var(--muted); background: var(--surface-hover); font: 10px var(--mono); }
-.status-success .tool-status { color: var(--accent-text); background: var(--success); }
-.status-error .tool-status { color: var(--accent-text); background: var(--danger); }
-.status-denied .tool-status { color: var(--accent-text); background: var(--vscode-disabledForeground, #6e7781); }
-.status-pending .tool-status { color: var(--accent-text); background: var(--accent); animation: pulse 1.1s ease-in-out infinite; }
-.tool-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.tool-execution summary small { color: var(--muted); font-size: 9px; white-space: nowrap; }
+.tool-execution summary:hover { background: color-mix(in srgb, var(--surface) 55%, transparent); }
+.tool-status { display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; color: var(--muted); background: transparent; font: 9px var(--mono); }
+.status-success .tool-status { color: var(--success); background: transparent; }
+.status-error .tool-status { color: var(--danger); background: transparent; }
+.status-denied .tool-status { color: var(--vscode-disabledForeground, #6e7781); background: transparent; }
+.status-pending .tool-status { color: var(--accent); background: transparent; animation: pulse 1.1s ease-in-out infinite; }
+.tool-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: color-mix(in srgb, var(--fg) 82%, transparent); font-size: 10.5px; }
+.tool-execution summary small { color: var(--muted); font-size: 8.5px; white-space: nowrap; }
 /* 停滞/超时：图标从「转圈」变成实心警示色，文字也用警示色，
    让「卡住」在一堆正常运行过的步骤里一眼能认出来。 */
 .tool-execution.stalled .tool-status { color: var(--accent-text); background: var(--warning); animation: none; }
 .tool-execution.stalled summary small { color: var(--warning); }
 .tool-stall { margin: 0; padding: 6px 10px; color: var(--warning); font-size: 10px; line-height: 1.5; }
-.tool-detail { display: grid; gap: 10px; padding: 3px 10px 11px 35px; }
+.tool-detail { display: grid; gap: 6px; padding: 2px 8px 8px 26px; }
 .tool-files { color: var(--muted); font: 10px var(--mono); overflow-wrap: anywhere; }
 .tool-detail-block { min-width: 0; }
 .tool-detail-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
@@ -816,33 +826,33 @@ body.editor-open .message-viewport { overflow: hidden; }
 .tool-detail-heading button { border: 0; padding: 2px 4px; color: var(--muted); background: transparent; font-size: 9px; cursor: pointer; }
 .tool-detail-heading button:hover { color: var(--fg); }
 .tool-detail-heading button:disabled { opacity: .6; cursor: default; }
-.tool-detail pre { max-height: 300px; margin: 0; padding: 9px; overflow: auto; border-radius: 5px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; }
-.tool-detail pre code { font: 10px/1.5 var(--mono); }
+.tool-detail pre { max-height: 300px; margin: 0; padding: 7px; overflow: auto; border-radius: 4px; background: color-mix(in srgb, var(--surface) 65%, transparent); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-detail pre code { font: 9.5px/1.45 var(--mono); }
 .tool-cleaned { margin: 0; color: var(--muted); font-size: 10px; }
 @keyframes pulse { 50% { opacity: .55; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* 思考过程默认折叠。折叠标题上直接给出「进行中 / 多少字」，不用点开就能判断值不值得看；
    summary 用 flex 之后浏览器自带的三角标记会消失，所以箭头自绘（遮罩 + 旋转，见 :root 的 --chevron-right）。 */
-.reasoning { margin: 0 0 14px; border-left: 2px solid var(--border); padding-left: 10px; color: var(--muted); }
-.reasoning summary { display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--muted); font-size: 11px; user-select: none; list-style: none; }
+.reasoning { margin: 0 0 10px; border-left: 1px solid color-mix(in srgb, var(--border) 65%, transparent); padding-left: 8px; color: var(--muted); }
+.reasoning summary { display: flex; align-items: center; gap: 5px; cursor: pointer; color: var(--muted); font-size: 10.5px; user-select: none; list-style: none; }
 .reasoning summary::-webkit-details-marker { display: none; }
-.reasoning summary::before { content: ""; flex: 0 0 auto; width: 9px; height: 9px; background-color: color-mix(in srgb, var(--fg) 58%, transparent); -webkit-mask: var(--chevron-right) center / contain no-repeat; mask: var(--chevron-right) center / contain no-repeat; transition: transform .12s ease; }
+.reasoning summary::before { content: ""; flex: 0 0 auto; width: 7px; height: 7px; background-color: color-mix(in srgb, var(--fg) 50%, transparent); -webkit-mask: var(--chevron-right) center / contain no-repeat; mask: var(--chevron-right) center / contain no-repeat; transition: transform .12s ease; }
 .reasoning[open] > summary::before { transform: rotate(90deg); }
 .reasoning summary:hover { color: var(--fg); }
 .reasoning-title { font-weight: 600; color: color-mix(in srgb, var(--fg) 84%, transparent); }
 .reasoning-hint { color: var(--muted); font-size: 10px; }
-.reasoning-content { margin-top: 10px; max-height: 360px; overflow-y: auto; font-size: 12px; }
+.reasoning-content { margin-top: 6px; max-height: 360px; overflow-y: auto; font-size: 11.5px; }
 .reasoning-content em, .message-content em { font-style: italic; }
 .stream-cursor { display: inline-block; width: 6px; height: 15px; margin-left: 3px; vertical-align: -2px; border-radius: 1px; background: var(--accent); animation: blink 1s steps(2, start) infinite; }
 @keyframes blink { 50% { opacity: .2; } }
 
-.code-block { margin: 14px 0; overflow: hidden; border: 1px solid var(--border); border-radius: 7px; background: var(--vscode-textCodeBlock-background, var(--surface-raised)); }
-.code-header { display: flex; align-items: center; justify-content: space-between; min-height: 31px; padding: 0 10px; border-bottom: 1px solid var(--border); color: var(--muted); font: 10px var(--mono); }
-.code-header button { border: 0; padding: 3px 6px; color: var(--muted); background: transparent; cursor: pointer; }
+.code-block { margin: 8px 0; overflow: hidden; border: 1px solid color-mix(in srgb, var(--border) 60%, transparent); border-radius: 5px; background: var(--vscode-textCodeBlock-background, var(--surface-raised)); }
+.code-header { display: flex; align-items: center; justify-content: space-between; min-height: 24px; padding: 0 8px; border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent); color: var(--muted); font: 9px var(--mono); }
+.code-header button { border: 0; padding: 2px 5px; color: var(--muted); background: transparent; font-size: 9px; cursor: pointer; }
 .code-header button:hover { color: var(--fg); }
-.code-block pre { margin: 0; padding: 13px; overflow: auto; }
-.code-block pre code { padding: 0; background: transparent; font: 12px/1.55 var(--mono); white-space: pre; }
+.code-block pre { margin: 0; padding: 9px; overflow: auto; }
+.code-block pre code { padding: 0; background: transparent; font: 11px/1.5 var(--mono); white-space: pre; }
 .terminal-command { border-color: color-mix(in srgb, var(--success) 32%, var(--border)); }
 .terminal-command .code-header { color: var(--success); }
 .terminal-command pre { background: color-mix(in srgb, var(--success) 5%, var(--vscode-textCodeBlock-background, var(--surface-raised))); }
@@ -977,7 +987,7 @@ body.editor-open .message-viewport { overflow: hidden; }
 .history-link-banner button { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px; color: var(--muted); background: transparent; cursor: pointer; }
 .history-link-banner button:hover { color: var(--surface-hover-fg); background: var(--surface-hover); }
 .history-link-banner button:disabled { opacity: .4; cursor: default; }
-.agent-run-state { display: flex; align-items: center; min-width: 0; gap: 7px; margin: 0 2px 7px; color: var(--muted); font-size: 10px; }
+.agent-run-state { display: flex; align-items: center; min-width: 0; gap: 6px; margin: 0 2px 5px; color: var(--muted); font-size: 9.5px; }
 .agent-run-state strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-size: 10px; }
 .agent-run-state > span:last-child { margin-left: auto; white-space: nowrap; }
 
@@ -990,23 +1000,23 @@ body.editor-open .message-viewport { overflow: hidden; }
  *
  * 三档：正常（灰）/ 该提醒（黄）/ 该换新对话（红，同时出现按钮）。
  */
-.context-gauge { display: flex; align-items: center; min-width: 0; gap: 7px; margin: 0 2px 7px; color: var(--muted); font-size: 10px; }
+.context-gauge { display: flex; align-items: center; min-width: 0; gap: 5px; margin: 0 2px 5px; color: var(--muted); font-size: 9px; }
 .context-gauge[hidden] { display: none; }
 .context-gauge-label { flex: 0 0 auto; white-space: nowrap; }
-.context-gauge-track { flex: 1 1 auto; min-width: 40px; height: 3px; border-radius: 2px; background: var(--border); overflow: hidden; }
-.context-gauge-fill { height: 100%; width: 0; border-radius: 2px; background: color-mix(in srgb, var(--fg) 40%, transparent); transition: width .18s ease; }
+.context-gauge-track { flex: 1 1 auto; min-width: 40px; height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
+.context-gauge-fill { height: 100%; width: 0; border-radius: 1px; background: color-mix(in srgb, var(--fg) 30%, transparent); transition: width .18s ease; }
 .context-gauge.level-warn .context-gauge-fill { background: var(--warning); }
 .context-gauge.level-over .context-gauge-fill { background: var(--danger); }
 .context-gauge.level-warn .context-gauge-label { color: var(--warning); }
 .context-gauge.level-over .context-gauge-label { color: var(--danger); }
 .context-gauge-action {
   flex: 0 0 auto;
-  padding: 1px 8px;
-  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--danger) 32%, var(--border));
   border-radius: 999px;
   color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-  font-size: 10px;
+  background: transparent;
+  font-size: 9px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1020,7 +1030,7 @@ body.editor-open .message-viewport { overflow: hidden; }
    三个状态都用绿色表示“按计划推进”：等待=空心圆圈，执行中=跳动三点，
    完成=实心圆圈+白勾。绿色取固定值而不是 --success：VS Code 主题的
    testing-iconPassed 在少数主题里偏黄偏青，勾和圆圈会看不出是绿色。 */
-.todo-panel { margin: 0 2px 7px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); overflow: hidden; --todo-green: #1a7f37; }
+.todo-panel { margin: 0 2px 5px; border: 1px solid color-mix(in srgb, var(--border) 65%, transparent); border-radius: 5px; background: var(--bg); overflow: hidden; --todo-green: #1a7f37; }
 :root[data-theme="dark"] .todo-panel,
 body.vscode-dark .todo-panel,
 body.vscode-high-contrast .todo-panel { --todo-green: #3fb950; }
@@ -1032,7 +1042,7 @@ body.vscode-high-contrast .todo-panel { --todo-green: #3fb950; }
    而把「最右侧」这个位置要求交给 margin-left: auto 表达最直接。
    窄到放不下时允许换行，宁可多一行也不要互相覆盖。 */
 .todo-panel > summary,
-.task-tree > summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; min-height: 28px; gap: 4px 8px; padding: 5px 9px; cursor: pointer; color: var(--muted); font-size: 10px; list-style: none; user-select: none; }
+.task-tree > summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; min-height: 24px; gap: 4px 8px; padding: 4px 8px; cursor: pointer; color: var(--muted); font-size: 9.5px; list-style: none; user-select: none; }
 .panel-summary-title { flex: 0 0 auto; white-space: nowrap; text-align: left; }
 /* 状态区定宽 132px：按 9px 字号量过中英文最长的一条——
    中文「0/6 已完成 · 已中断，可继续」约 114px，英文「Archived · 12:34 · 6/6 done」约 115px，
@@ -1048,13 +1058,13 @@ body.vscode-high-contrast .todo-panel { --todo-green: #3fb950; }
 .todo-panel > summary::-webkit-details-marker,
 .task-tree > summary::-webkit-details-marker { display: none; }
 .todo-panel > summary::before,
-.task-tree > summary::before { content: ""; flex: 0 0 auto; width: 9px; height: 9px; background-color: color-mix(in srgb, var(--fg) 58%, transparent); -webkit-mask: var(--chevron-right) center / contain no-repeat; mask: var(--chevron-right) center / contain no-repeat; transition: transform .12s ease; }
+.task-tree > summary::before { content: ""; flex: 0 0 auto; width: 7px; height: 7px; background-color: color-mix(in srgb, var(--fg) 50%, transparent); -webkit-mask: var(--chevron-right) center / contain no-repeat; mask: var(--chevron-right) center / contain no-repeat; transition: transform .12s ease; }
 .todo-panel[open] > summary::before,
 .task-tree[open] > summary::before { transform: rotate(90deg); }
 .todo-panel > summary small,
 .task-tree > summary small { font-size: 9px; white-space: nowrap; }
-.todo-list { display: grid; gap: 1px; margin: 0; padding: 4px; list-style: none; border-top: 1px solid var(--border); }
-.todo-item { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 7px; min-height: 26px; padding: 3px 6px; border-radius: 5px; font-size: 11px; line-height: 1.45; }
+.todo-list { display: grid; gap: 1px; margin: 0; padding: 3px; list-style: none; border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent); }
+.todo-item { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 6px; min-height: 24px; padding: 2px 5px; border-radius: 4px; font-size: 10.5px; line-height: 1.45; }
 .todo-index { text-align: center; font: 10px var(--mono); color: var(--muted); }
 .todo-content { overflow-wrap: anywhere; }
 .todo-status { display: inline-flex; align-items: center; justify-content: center; justify-self: end; flex: 0 0 auto; }
@@ -1099,10 +1109,10 @@ body.vscode-high-contrast .todo-panel { --todo-green: #3fb950; }
      再加上左右各 2px 外边距，整条栏就比父容器宽 4px。栏自身能滚到最右，但它的
      右边界已经跑到容器外面，最后 2px（也就是最后一颗胶囊的右边）永远看不见。 */
   max-width: 100%;
-  height: calc(var(--capsule-h, 10.67px) + 14px);
-  min-height: calc(var(--capsule-h, 10.67px) + 14px);
+  height: calc(var(--capsule-h, 6px) + 8px);
+  min-height: calc(var(--capsule-h, 6px) + 8px);
   box-sizing: border-box;
-  margin: 0 0 7px;
+  margin: 0 0 5px;
   /* 右内边距同时充当「末尾留白」：它计入 scrollable overflow，所以滚到最右时
      最后一颗胶囊离裁切边还有 2px，不会贴着边缘被切掉半个像素。 */
   padding: 0 2px;
@@ -1117,12 +1127,12 @@ body.vscode-high-contrast .todo-panel { --todo-green: #3fb950; }
   user-select: none;
   /* 指针形状告诉用户「这里可以按住拖」。 */
   cursor: grab;
-  /* 初始 10.67px 高 = 原来 16px 的 2/3；宽按 3:1 得 32px；圆角取约 30% 高 = 3px。
-     这些值也由 layoutTodoArchives 显式设置，避免栏宽影响胶囊尺寸。 */
-  --capsule-h: 10.67px;
-  --capsule-w: 32px;
-  --capsule-gap: 4px;
-  --capsule-radius: 3px;
+  /* 10.67px 在深色主题里仍然像一排色块；再收细到 6px 高（宽仍按 3:1 = 18px），
+     只留一条颜色提示。这些值也由 layoutTodoArchives 显式设置。 */
+  --capsule-h: 6px;
+  --capsule-w: 18px;
+  --capsule-gap: 1.5px;
+  --capsule-radius: 2px;
   /* 展开中 = 红色边框（实红）；悬停 = 浅红边框（红色与白色混合，深色主题下也看得清）。 */
   --capsule-border-active: var(--danger);
   --capsule-border-hover: color-mix(in srgb, var(--danger) 55%, #fff);
@@ -1149,12 +1159,13 @@ body.vscode-high-contrast .todo-panel { --todo-green: #3fb950; }
   /* 用内阴影当边框：不占布局（不会因为出现边框而让胶囊变大小或跳动），
      并且跟随 border-radius，也不会被归档条裁掉。 */
   box-shadow: none;
-  transition: box-shadow .12s ease, transform .12s ease;
+  opacity: .8;
+  transition: box-shadow .12s ease, transform .12s ease, opacity .12s ease;
 }
 /* 悬停：浅红边框，用来指明鼠标停在哪一颗上（不改变胶囊本身的纯色）。 */
-.todo-capsule:hover { box-shadow: inset 0 0 0 1.5px var(--capsule-border-hover); }
+.todo-capsule:hover { box-shadow: inset 0 0 0 1.5px var(--capsule-border-hover); opacity: 1; }
 /* 展开中：红色边框。放在 :hover 之后，所以展开的那颗始终是实红。 */
-.todo-capsule.active { box-shadow: inset 0 0 0 2px var(--capsule-border-active); }
+.todo-capsule.active { box-shadow: inset 0 0 0 2px var(--capsule-border-active); opacity: 1; }
 .todo-capsule:active { transform: scale(.94); }
 /* 键盘聚焦用强调色（鼠标点击不会触发 :focus-visible，所以不干扰展开态的红色）。 */
 .todo-capsule:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); outline: none; }
@@ -1358,9 +1369,9 @@ body.vscode-high-contrast .todo-panel { --todo-green: #3fb950; }
   .approval-badge { animation: none; }
 }
 
-.task-tree { margin: 0 2px 7px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); overflow: hidden; }
-.task-tree-list { display: grid; border-top: 1px solid var(--border); padding: 4px; }
-.task-node { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 6px; min-height: 27px; padding: 3px 6px; border-radius: 5px; color: var(--muted); font-size: 9px; }
+.task-tree { margin: 0 2px 5px; border: 1px solid color-mix(in srgb, var(--border) 65%, transparent); border-radius: 5px; background: var(--bg); overflow: hidden; }
+.task-tree-list { display: grid; border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent); padding: 3px; }
+.task-node { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 6px; min-height: 24px; padding: 2px 5px; border-radius: 4px; color: var(--muted); font-size: 9px; }
 .task-node.current { color: var(--fg); background: var(--surface); }
 .task-node.nested { margin-left: 14px; }
 .task-node-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1405,17 +1416,17 @@ body.vscode-high-contrast .todo-panel { --todo-green: #3fb950; }
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 0;
-  min-height: 60px;
-  padding: 10px 10px 7px 13px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  min-height: 52px;
+  padding: 8px 8px 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 8px;
   background: var(--vscode-input-background, var(--surface));
 }
 .composer:focus-within { border-color: color-mix(in srgb, var(--focus) 75%, var(--border)); }
 .composer textarea {
   width: 100%;
   max-height: 180px;
-  min-height: 38px;
+  min-height: 34px;
   resize: none;
   overflow-y: auto;
   scrollbar-width: none;
@@ -1429,7 +1440,7 @@ body.vscode-high-contrast .todo-panel { --todo-green: #3fb950; }
 }
 .composer textarea::-webkit-scrollbar { width: 0; height: 0; }
 .composer textarea::placeholder { color: var(--placeholder); }
-.composer-footer { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px 10px; min-width: 0; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent); container: composer-footer / inline-size; }
+.composer-footer { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px 8px; min-width: 0; padding-top: 4px; border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent); container: composer-footer / inline-size; }
 .composer-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; margin-left: auto; --icon-box-attach: 11px; --icon-box-mic: 11.5px; --icon-box-send: 16px; --icon-box-stop: 18px; }
 /* 附件 / 语音 / 发送 / 停止 四个按钮：按钮框统一 26×26，图标框按各自墨迹单独定。
    四个 svg 都在 24 格网格里，但墨迹占的格数差别很大（按路径实算，含描边）：
@@ -1441,7 +1452,7 @@ body.vscode-high-contrast .todo-panel { --todo-green: #3fb950; }
 .composer-actions .icon-button,
 .composer-actions .runtime-icon-button,
 .composer-actions .send-button,
-.composer-actions .stop-button { width: 26px; height: 26px; }
+.composer-actions .stop-button { width: 24px; height: 24px; }
 .composer-actions .icon { width: var(--icon-box-attach); height: var(--icon-box-attach); }
 .composer-actions .icon[data-icon="mic"] { width: var(--icon-box-mic); height: var(--icon-box-mic); }
 .composer-actions .icon[data-icon="send"] { width: var(--icon-box-send); height: var(--icon-box-send); }
@@ -1478,7 +1489,7 @@ body.vscode-high-contrast .todo-panel { --todo-green: #3fb950; }
 @container composer-footer (max-width: 296px) {
   .runtime-field.permission-field > span { display: none; }
 }
-.runtime-icon-button { display: grid; place-items: center; width: 30px; height: 28px; padding: 0; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); background: var(--dropdown-bg); cursor: pointer; }
+.runtime-icon-button { display: grid; place-items: center; width: 26px; height: 24px; padding: 0; border: 1px solid color-mix(in srgb, var(--border) 70%, transparent); border-radius: 5px; color: var(--muted); background: transparent; cursor: pointer; }
 /*
  * 麦克风周围那圈「安装 VS Code Speech」的进度环。
  * 一次性特效：安装中转到 ~88% → 装好闭环 + 亮 3 秒 → 脚本移除节点。
@@ -1570,12 +1581,12 @@ body.vscode-high-contrast .todo-panel { --todo-green: #3fb950; }
   100% { box-shadow: 0 0 0 0 transparent; }
 }
 @media (prefers-reduced-motion: reduce) { .stop-button { animation: none; } }
-.context-chip { display: inline-flex; align-items: center; max-width: calc(100% - 10px); gap: 7px; height: 28px; margin: 0 0 7px 4px; padding: 0 5px 0 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--muted); font: 10px var(--mono); }
+.context-chip { display: inline-flex; align-items: center; max-width: calc(100% - 10px); gap: 6px; height: 24px; margin: 0 0 5px 4px; padding: 0 4px 0 8px; border: 1px solid color-mix(in srgb, var(--border) 65%, transparent); border-radius: 5px; background: transparent; color: var(--muted); font: 9.5px var(--mono); }
 .context-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .context-chip button { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
 .context-chip button:hover { background: var(--surface-hover); }
-.attachment-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 7px 4px; }
-.attachment-chip { display: grid; grid-template-columns: minmax(0, auto) auto auto; align-items: center; max-width: min(360px, 100%); gap: 7px; min-height: 28px; padding: 0 4px 0 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.attachment-list { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 5px 4px; }
+.attachment-chip { display: grid; grid-template-columns: minmax(0, auto) auto auto; align-items: center; max-width: min(360px, 100%); gap: 6px; min-height: 24px; padding: 0 3px 0 8px; border: 1px solid color-mix(in srgb, var(--border) 65%, transparent); border-radius: 5px; background: transparent; }
 .attachment-chip-image { grid-template-columns: 44px minmax(0, 1fr) auto auto; padding-left: 4px; }
 .attachment-chip img { display: block; width: 44px; height: 34px; border-radius: 4px; object-fit: cover; background: var(--surface-raised); }
 .attachment-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 10px var(--mono); }
