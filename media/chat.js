@@ -5986,7 +5986,14 @@
          * 唯一的例外是刚换了对话：宿主的签名里带对话 id，换对话必然重发全量，
          * 走到这里还写着「没变」说明调用方有 bug，此时**宁可空着也不能显示别人的消息**。
          */
-        if (incoming.messagesUnchanged !== true || switchedConversation) {
+        if (incoming.messagesUnchanged === true && switchedConversation) {
+          /*
+           * 新文档（当前没有这条对话）却收到「消息没变」：宿主的签名状态和界面脱节了。
+           * 绝不能就这么空着 —— 清掉旧对话残留（可能本来就没有），并立刻向宿主重要全量。
+           */
+          state.messages = [];
+          post('requestFullState');
+        } else if (incoming.messagesUnchanged !== true || switchedConversation) {
           state.messages = mergeIncomingMessages(incoming.messages || [], switchedConversation ? [] : state.messages);
         }
         state.hasMore = Boolean(incoming.hasMore);

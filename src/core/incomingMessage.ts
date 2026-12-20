@@ -115,6 +115,8 @@ export const INCOMING_MESSAGE_SPECS: Record<string, IncomingMessageSpec> = {
   copyText: { required: { text: 'string' }, optional: { requestId: 'string' } },
   readClipboardText: { required: { requestId: 'string' } },
   requestVoiceInput: {},
+  /** 界面请求重发全量状态（新文档收到「消息没变」时的自愈入口）。 */
+  requestFullState: {},
   exportConversation: {},
 };
 

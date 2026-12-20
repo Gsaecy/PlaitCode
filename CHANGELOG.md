@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.48（2026-12-20）
+
+### 对话框内容有时消失、重载后才出现
+
+根因：状态推送为省流会按「消息签名」省略正文（`messagesUnchanged: true`），但签名只在首次解析视图时重置。iframe 被重建（看门狗 / 心跳 / 手动重载界面）、VS Code 在视图切回时重新加载 HTML、或界面重新报 `ready` 时，新文档里没有任何消息，宿主却仍按旧签名判成「消息没变」，只发空列表 → 对话内容整块消失；重载窗口重新解析视图（代次 +1）才恢复。
+
+修复：
+
+- 新增 `markWebviewDocumentFresh()`：每次赋 HTML、收到 `ready` 时都递增 `webviewGeneration` 并清空 `pushedMessagesKey`，下一次 `sendState()` 必带全量消息。
+- `postWithDelivery()` 把「是否真的送到 webview」交回给状态推送：只有送达才记下签名，推送被丢弃/失败时清空，下一次自动重发全量。
+- 界面端兜底：新文档若收到 `messagesUnchanged: true`，清空残留并向宿主发新的 `requestFullState` 消息，宿主重置签名并重推全量，不再空白到底。
+- 新增测试（`webviewRecovery.test.ts`）：ready / 重载界面后重推全量、推送被丢弃后重发、界面端兜底请求。
+
 ## 0.4.47（2026-12-17）
 
 ### 聊天界面收细（参考 Copilot Chat）

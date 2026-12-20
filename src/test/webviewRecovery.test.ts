@@ -22,7 +22,7 @@ import { executedCommands, Uri } from './support/vscodeMock';
  * 下面把这两条都钉在可执行层面：**没有视图句柄时，重载界面必须先去把视图叫出来**。
  */
 
-async function makePanel(): Promise<{ panel: ChatPanel; dir: string }> {
+async function makePanel(): Promise<{ panel: ChatPanel; dir: string; storage: ConversationStorage }> {
   const dir = await mkdtemp(join(tmpdir(), 'hwchat-webview-'));
   const storage = new ConversationStorage(dir);
   await storage.initialize();
@@ -72,7 +72,7 @@ async function makePanel(): Promise<{ panel: ChatPanel; dir: string }> {
     toolExecutor as never,
     {} as never,
   );
-  return { panel, dir };
+  return { panel, dir, storage };
 }
 
 test('没有视图句柄时，「重新加载界面」必须先聚焦视图把它叫出来', async () => {
@@ -224,4 +224,144 @@ test('宿主重启后视图是残留的：要在激活后主动重新解析（�
   assert.match(ext, /workspaceState\.update\(VIEW_OPENED_KEY, true\)/, '解析时要记住「打开过」');
   assert.match(ext, /shouldHealStaleView\(\{[\s\S]{0,200}hasView: chat\.hasWebview\(\)/s, '检查要真的看这次有没有句柄');
   assert.match(ext, /chat\.reloadWebview\('stale-after-restart'\)/, '没有句柄就主动重新解析 + 重赋 HTML');
+});
+
+/**
+ * 用户 2026-12-20：「HWCHAT 的对话框里面的内容，有时候会消失，重载后又出现」。
+ *
+ * 根因：`pushedMessagesKey`（决定要不要带消息正文）在 iframe 重建 / 视图切回重载 /
+ * 收到 ready 时**没有重置**。新文档里 JS 状态是空的，宿主却按旧签名判成「消息没变」，
+ * 只发 `messagesUnchanged: true` + 空列表 → 对话内容整块消失；重载窗口重新解析视图
+ * （webviewGeneration +1）才会再推一次全量。
+ */
+test('界面文档重建后（ready / 重载界面）必须重推全量消息，不能只发「消息没变」', async () => {
+  const { panel, dir, storage } = await makePanel();
+  try {
+    const conversation = await storage.createConversation('消失测试');
+    await storage.appendMessage(conversation.id, { role: 'user', content: '这条消息不能消失' });
+    const internals = panel as unknown as {
+      setActiveConversation: (id: string) => void;
+      sendState: () => Promise<void>;
+    };
+    internals.setActiveConversation(conversation.id);
+
+    const posted: Array<Record<string, unknown>> = [];
+    let receive: ((message: unknown) => void) | undefined;
+    let html = '';
+    const fakeView = {
+      visible: true,
+      onDidDispose: () => ({ dispose() { /* noop */ } }),
+      onDidChangeVisibility: () => ({ dispose() { /* noop */ } }),
+      webview: {
+        options: {} as never,
+        cspSource: 'vscode-resource:',
+        asWebviewUri: (uri: { toString(): string }) => uri,
+        onDidReceiveMessage: (handler: (message: unknown) => void) => {
+          receive = handler;
+          return { dispose() { /* noop */ } };
+        },
+        async postMessage(message: Record<string, unknown>) {
+          posted.push(message);
+          return true;
+        },
+        set html(value: string) { html = value; },
+        get html() { return html; },
+      },
+    };
+    panel.resolveWebviewView(fakeView as never);
+    assert.ok(receive, '要捕获 webview 的入站消息处理器');
+
+    await internals.sendState();
+    const first = posted.filter((m) => m.type === 'state')
+      .map((m) => m as unknown as { state: { messages: unknown[]; messagesUnchanged?: boolean } })
+      .find((m) => m.state.messages.length === 1 && m.state.messagesUnchanged !== true);
+    assert.ok(first, '首次解析后要真的把消息推过去一次');
+
+    // 模拟 VS Code 在视图切回时重新加载了之前的 HTML（不经过 resolveWebviewView）：
+    // 新文档会重新报 ready。
+    const beforeReady = posted.length;
+    receive({ type: 'ready' });
+    let afterReady: { state: { messages: unknown[]; messagesUnchanged?: boolean } } | undefined;
+    for (let attempt = 0; attempt < 50 && !afterReady; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      afterReady = posted.slice(beforeReady).reverse().find((m) => m.type === 'state') as typeof afterReady;
+    }
+    assert.ok(afterReady, 'ready 之后要重新推状态');
+    assert.notEqual(afterReady.state.messagesUnchanged, true, '新文档不能收到「消息没变」');
+    assert.equal(afterReady.state.messages.length, 1, '重建后的界面必须重新拿到消息列表');
+
+    // 手动「重新加载界面」同样要重推全量。
+    const beforeReload = posted.length;
+    panel.reloadWebview('manual');
+    let afterReload: { state: { messages: unknown[]; messagesUnchanged?: boolean } } | undefined;
+    for (let attempt = 0; attempt < 50 && !afterReload; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      afterReload = posted.slice(beforeReload).reverse().find((m) => m.type === 'state') as typeof afterReload;
+    }
+    assert.ok(afterReload, '重载界面后要推状态');
+    assert.notEqual(afterReload.state.messagesUnchanged, true);
+    assert.equal(afterReload.state.messages.length, 1);
+  } finally {
+    panel.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('状态推送被 webview 丢弃时不能记下签名：下一次必须重发消息（否则永远空白）', async () => {
+  const { panel, dir, storage } = await makePanel();
+  try {
+    const conversation = await storage.createConversation('丢包测试');
+    await storage.appendMessage(conversation.id, { role: 'user', content: '掉了一次推送也要回来' });
+    const internals = panel as unknown as {
+      setActiveConversation: (id: string) => void;
+      sendState: () => Promise<void>;
+    };
+    internals.setActiveConversation(conversation.id);
+
+    const posted: Array<Record<string, unknown>> = [];
+    let deliver = false;
+    let html = '';
+    const fakeView = {
+      visible: true,
+      onDidDispose: () => ({ dispose() { /* noop */ } }),
+      onDidChangeVisibility: () => ({ dispose() { /* noop */ } }),
+      webview: {
+        options: {} as never,
+        cspSource: 'vscode-resource:',
+        asWebviewUri: (uri: { toString(): string }) => uri,
+        onDidReceiveMessage: () => ({ dispose() { /* noop */ } }),
+        async postMessage(message: Record<string, unknown>) {
+          posted.push(message);
+          return deliver;
+        },
+        set html(value: string) { html = value; },
+        get html() { return html; },
+      },
+    };
+    panel.resolveWebviewView(fakeView as never);
+
+    // webview 暂时不可用：推送被丢弃。
+    await internals.sendState();
+    // 恢复后即使消息内容一个字没变，下一次推送也必须重新带上消息列表。
+    deliver = true;
+    const before = posted.length;
+    await internals.sendState();
+    const recovered = posted.slice(before).reverse().find((m) => m.type === 'state') as {
+      state: { messages: unknown[]; messagesUnchanged?: boolean };
+    };
+    assert.ok(recovered, '恢复后要有状态推送');
+    assert.notEqual(recovered.state.messagesUnchanged, true, '丢弃过的那次不能算已送达');
+    assert.equal(recovered.state.messages.length, 1, '恢复后必须把消息重新发出去');
+  } finally {
+    panel.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('界面端兜底：新文档收到「消息没变」时向宿主请求全量，而不是空白到底', async () => {
+  const { readFileSync } = await import('node:fs');
+  const js = readFileSync('media/chat.js', 'utf8');
+  assert.match(js, /incoming\.messagesUnchanged === true && switchedConversation[\s\S]{0,240}requestFullState/, '新文档收到「消息没变」要请求全量');
+  const panel = readFileSync('src/views/chatPanel.ts', 'utf8');
+  assert.match(panel, /case 'requestFullState':[\s\S]{0,120}markWebviewDocumentFresh\(\)/, '宿主收到请求要重置签名');
 });

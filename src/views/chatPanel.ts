@@ -681,6 +681,8 @@ type IncomingMessage =
   | { type: 'copyText'; text: string; requestId?: string }
   | { type: 'readClipboardText'; requestId: string }
   | { type: 'requestVoiceInput' }
+  /** 界面是新文档却收到了「消息没变」：请宿主重置签名并重发全量状态。 */
+  | { type: 'requestFullState' }
   | { type: 'exportConversation' };
 
 /**
@@ -1003,13 +1005,6 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
 
   private resolveWebviewViewInner(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
-    /*
-     * webview 是新的（首次打开，或被切到后台再回来时内容被销毁重建）：
-     * 它内存里什么都没有，必须让下一次 `sendState()` 推**全量**消息。
-     * 递增代次 → 签名必然变化 → 不会走 `messagesUnchanged` 的省略路径。
-     */
-    this.webviewGeneration += 1;
-    this.pushedMessagesKey = '';
     /*
      * `localResourceRoots` 里混着工作区根目录 —— 多根工作区、刚被删掉的文件夹、
      * 远程 URI 都可能让这里抛异常。它一抛，整个 resolve 就中断、`webview.html`
@@ -2768,6 +2763,13 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
    */
   private assignWebviewHtml(reason = 'init'): void {
     if (!this.view) return;
+    /*
+     * 每次赋 HTML 都会重建 iframe —— 新文档里**没有任何消息**。必须把消息同步
+     * 重置掉，否则下一次 `sendState()` 仍会按旧签名判成「消息没变」，只发
+     * `messagesUnchanged: true` 和空列表，新界面的对话内容就是空的
+     * （用户 2026-12-20：「对话框里面的内容有时候会消失，重载后又出现」）。
+     */
+    this.markWebviewDocumentFresh();
     this.webviewHealth = markHtmlSet(this.webviewHealth, Date.now());
     /*
      * 生成 HTML 必须兜底（2026-12-12 补）。
@@ -2918,6 +2920,18 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     }, delayMs);
     (timer as unknown as { unref?: () => void }).unref?.();
     this.heartbeatWatchdog = timer;
+  }
+
+  /**
+   * webview 文档是全新的（首次解析 / iframe 被重建 / 被切到后台销毁后重新加载 / 报 ready）：
+   * 它内存里没有任何消息，下一次状态推送必须带**全量**消息。
+   *
+   * 递增代次 → 签名必然变化 → 不会走 `messagesUnchanged` 的省略路径。
+   * `pushedMessagesKey` 同时清空，即使生成 HTML 之后、ready 之前已有推送也不会误判。
+   */
+  private markWebviewDocumentFresh(): void {
+    this.webviewGeneration += 1;
+    this.pushedMessagesKey = '';
   }
 
   /** 心跳状态（日志 / 测试用）。 */
@@ -3180,6 +3194,16 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
             this.webviewWatchdog = undefined;
           }
           this.armHeartbeatWatch();
+          /*
+           * 报 ready = 一个刚加载完的新文档（可能是 iframe 被重建，也可能是 VS Code
+           * 在视图切回时重新加载了之前赋过的 HTML —— 后者不会经过 `assignWebviewHtml`）。
+           * 它里面的 JS 状态是空的，必须重置消息签名，让这次 sendState 推全量消息。
+           */
+          this.markWebviewDocumentFresh();
+          await this.sendState();
+          break;
+        case 'requestFullState':
+          this.markWebviewDocumentFresh();
           await this.sendState();
           break;
         case 'heartbeat':
@@ -6131,8 +6155,6 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     }
     const messagesKey = messagesSignatureKey(this.webviewGeneration, conversation?.id ?? '', pageMessages);
     const messagesUnchanged = messagesKey === this.pushedMessagesKey;
-    // 先记下：即使下面 post 失败，下一次也会重发全量（失败时把它清空）。
-    this.pushedMessagesKey = messagesKey;
     const state: WebviewConversationState = {
       conversation,
       messages: messagesUnchanged ? [] : pageMessages,
@@ -6205,7 +6227,7 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
       pendingDecisions: [...this.pendingDecisions.values()].map((item) => item.request),
       showArchived: this.showArchived,
     };
-    await this.post({
+    const delivered = await this.postWithDelivery({
       type: 'state',
       state,
       /*
@@ -6225,6 +6247,14 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
         : undefined,
       streamingConversationId: this.isViewingRunningConversation() ? this.activeConversationId : undefined,
     });
+    /*
+     * 只有**真的送到** webview 才记下签名。
+     *
+     * 以前在 post 之前就记下，post 被丢弃（webview 正在重建 / 已销毁）时签名却已经
+     * 更新 —— 下一次推送判成「消息没变」，只发 `messagesUnchanged: true`，界面永远
+     * 收不到消息列表，只能重载窗口才恢复。
+     */
+    this.pushedMessagesKey = delivered ? messagesKey : '';
     if (apiKeyConfigured) void this.ensureModelsFresh(activeProfile.id);
   }
 
@@ -8444,8 +8474,13 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 
   private async post(message: unknown): Promise<void> {
+    await this.postWithDelivery(message);
+  }
+
+  /** 同 `post`，但把「有没有真的送到 webview」交回给调用方（状态推送据此决定记不记签名）。 */
+  private async postWithDelivery(message: unknown): Promise<boolean> {
     if (!this.view) {
-      return;
+      return false;
     }
     try {
       // webview 不可用（还没解析、已被销毁）时 postMessage 只会返回 false 或抛异常。
@@ -8454,8 +8489,10 @@ export class ChatPanel implements vscode.WebviewViewProvider, vscode.Disposable 
       if (!delivered) {
         this.log(`[post] dropped ${(message as { type?: string })?.type ?? 'unknown'}（webview 不可用）`);
       }
+      return Boolean(delivered);
     } catch (error) {
       this.log(`[post] failed ${(message as { type?: string })?.type ?? 'unknown'}：${error instanceof Error ? error.message : String(error)}`);
+      return false;
     }
   }
 
